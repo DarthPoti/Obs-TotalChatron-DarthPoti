@@ -11,7 +11,7 @@ OBJ="$ROOT/build/linux/obj"
 rm -rf "$OUT" "$OBJ"; mkdir -p "$OUT/bin/64bit" "$OUT/data" "$OBJ"
 INC="-I${OBS_INC:-/usr/include/obs}"
 for f in "$ROOT"/src/*.c; do
-  gcc -c -fPIC -O2 -std=gnu11 -Wall -Wno-unused-parameter -DTOTALCHATRON_VERSION="\"$VERSION\"" $INC "$f" -o "$OBJ/$(basename "$f").o"
+  gcc -c -fPIC -O2 -std=gnu11 -Wall -Wno-unused-parameter -DTC_UPDATER_POSIX -DTOTALCHATRON_VERSION="\"$VERSION\"" $INC "$f" -o "$OBJ/$(basename "$f").o"
 done
 QT="$(pkg-config --cflags Qt6Widgets)"
 for f in "$ROOT"/src/*.cpp; do

@@ -36,7 +36,7 @@ else
   exit 1
 fi
 for f in "$ROOT"/src/*.c; do
-  clang $ARCH -O2 -std=gnu11 -Wall -Wno-unused-parameter -Wno-missing-braces $QTDEF -DTOTALCHATRON_VERSION="\"$VERSION\"" \
+  clang $ARCH -O2 -std=gnu11 -Wall -Wno-unused-parameter -Wno-missing-braces $QTDEF -DTC_UPDATER_POSIX -DTOTALCHATRON_VERSION="\"$VERSION\"" \
     -I"$OUT/shim" -I"$OBS_SRC/libobs" -I"$OBS_SRC/UI/obs-frontend-api" \
     -c "$f" -o "$OUT/obj/$(basename "${f%.c}").o"
 done

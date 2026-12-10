@@ -23,6 +23,8 @@
 #include "config.h"
 #include "hub.h"
 #include "voice.h"
+#include "guide.h"
+#include "updater.h"
 #include "qtbridge.h"
 #include "version.h"
 
@@ -215,6 +217,8 @@ void obs_module_post_load(void)
 		return;
 	tc_menu_add(obs_module_text("Menu.Panel"), obs_module_text("Menu.PanelPlano"), -1, open_panel, NULL);
 	tc_qt_dock_add();
+	tc_guide_init();
+	tc_updater_init();
 	if (getenv("TOTALCHATRON_ABRIR_PANEL"))
 		obs_frontend_add_event_callback(test_open, NULL);
 	else
@@ -225,7 +229,9 @@ void obs_module_unload(void)
 {
 	obs_frontend_remove_event_callback(first_open, NULL);
 	obs_frontend_remove_event_callback(test_open, NULL);
+	tc_guide_shutdown();
 	tc_menu_shutdown();
+	tc_updater_shutdown();
 	if (demo_on) {
 		os_atomic_set_long(&demo_quit, 1);
 		pthread_join(demo_th, NULL);

@@ -13,3 +13,4 @@
 #define TC_USER_AGENT_W L"TotalChatron/" TC_WIDEN(TC_VERSION) L" (OBS plugin by DarthPoti)"
 /* Algunas webs (YouTube, Kick) solo responden bien a un navegador */
 #define TC_BROWSER_UA "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+#define TC_REPO "DarthPoti/Obs-TotalChatron-DarthPoti"
