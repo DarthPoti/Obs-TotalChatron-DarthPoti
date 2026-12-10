@@ -11,5 +11,10 @@
 char *tc_http(const char *method, const char *url, const char *headers,
 		const char *body, long *status);
 
+/* Igual, para respuestas binarias: *out_len recibe el tamano y, si want_header
+ * no es NULL, *header_value su valor (bfree) o NULL. */
+char *tc_http_ex(const char *method, const char *url, const char *headers, const char *body, long *status,
+		 size_t *out_len, const char *want_header, char **header_value);
+
 /* Codifica un texto para URL o formulario (liberar con bfree). */
 char *tc_url_encode(const char *s);

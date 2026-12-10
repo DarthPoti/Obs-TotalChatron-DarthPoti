@@ -13,6 +13,8 @@ typedef struct tc_ws tc_ws_t;
 
 /* Conecta (bloquea como mucho ~15 s). NULL si falla; err recibe el motivo. */
 tc_ws_t *tc_ws_connect(const char *url, char *err, size_t errlen);
+/* Igual, con cabeceras extra ("Nombre: valor\r\n" cada una; puede incluir User-Agent) */
+tc_ws_t *tc_ws_connect_ex(const char *url, const char *headers, char *err, size_t errlen);
 
 /* Espera un mensaje de texto hasta timeout_ms.
  * 1 = mensaje en *msg (terminado en 0, liberar con bfree)

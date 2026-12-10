@@ -44,8 +44,8 @@ static wchar_t *wide(const char *s)
 	return w;
 }
 
-char *tc_http(const char *method, const char *url, const char *headers,
-		const char *body, long *status)
+char *tc_http_ex(const char *method, const char *url, const char *headers, const char *body, long *status,
+		 size_t *out_len, const char *want_header, char **header_value)
 {
 	URL_COMPONENTS uc;
 	wchar_t host[256], path[4096], extra[4096];
@@ -56,6 +56,8 @@ char *tc_http(const char *method, const char *url, const char *headers,
 	DWORD code = 0, sz = sizeof(code);
 	bool ok = false;
 	*status = 0;
+	if (header_value)
+		*header_value = NULL;
 
 	memset(&uc, 0, sizeof(uc));
 	uc.dwStructSize = sizeof(uc);
@@ -94,6 +96,18 @@ char *tc_http(const char *method, const char *url, const char *headers,
 		goto fin;
 	WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
 			    WINHTTP_HEADER_NAME_BY_INDEX, &code, &sz, WINHTTP_NO_HEADER_INDEX);
+	if (want_header && header_value) {
+		wchar_t *wname = wide(want_header);
+		wchar_t hv[4096];
+		DWORD hsz = sizeof(hv);
+		if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CUSTOM, wname, hv, &hsz, WINHTTP_NO_HEADER_INDEX)) {
+			int n = WideCharToMultiByte(CP_UTF8, 0, hv, -1, NULL, 0, NULL, NULL);
+			*header_value = bzalloc(n > 0 ? n : 1);
+			if (n > 0)
+				WideCharToMultiByte(CP_UTF8, 0, hv, -1, *header_value, n, NULL, NULL);
+		}
+		bfree(wname);
+	}
 	for (;;) {
 		DWORD avail = 0, got = 0;
 		if (!WinHttpQueryDataAvailable(req, &avail))
@@ -113,6 +127,8 @@ char *tc_http(const char *method, const char *url, const char *headers,
 	if (!buf)
 		buf = bzalloc(1);
 	buf[len] = 0;
+	if (out_len)
+		*out_len = len;
 	ok = true;
 	*status = (long)code;
 fin:;
@@ -137,6 +153,7 @@ fin:;
 
 #else
 #include <curl/curl.h>
+#include <strings.h>
 
 struct membuf {
 	char *data;
@@ -156,10 +173,34 @@ static size_t on_data(void *ptr, size_t size, size_t n, void *user)
 	return add;
 }
 
-char *tc_http(const char *method, const char *url, const char *headers,
-		const char *body, long *status)
+struct hdrwant {
+	const char *name;
+	char *value;
+};
+
+static size_t on_header(char *buf, size_t size, size_t n, void *user)
+{
+	struct hdrwant *h = user;
+	size_t len = size * n, nl = strlen(h->name);
+	if (!h->value && len > nl + 1 && strncasecmp(buf, h->name, nl) == 0 && buf[nl] == ':') {
+		const char *v = buf + nl + 1;
+		while (*v == ' ')
+			v++;
+		size_t vl = len - (size_t)(v - buf);
+		while (vl && (v[vl - 1] == '\r' || v[vl - 1] == '\n'))
+			vl--;
+		h->value = bmalloc(vl + 1);
+		memcpy(h->value, v, vl);
+		h->value[vl] = 0;
+	}
+	return len;
+}
+
+char *tc_http_ex(const char *method, const char *url, const char *headers, const char *body, long *status,
+		 size_t *out_len, const char *want_header, char **header_value)
 {
 	struct membuf m = {0};
+	struct hdrwant hw = {want_header, NULL};
 	struct curl_slist *hl = NULL;
 	*status = 0;
 	CURL *c = curl_easy_init();
@@ -186,6 +227,11 @@ char *tc_http(const char *method, const char *url, const char *headers,
 		curl_easy_setopt(c, CURLOPT_HTTPHEADER, hl);
 	curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data);
 	curl_easy_setopt(c, CURLOPT_WRITEDATA, &m);
+	curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+	if (want_header && header_value) {
+		curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
+		curl_easy_setopt(c, CURLOPT_HEADERDATA, &hw);
+	}
 	CURLcode r = curl_easy_perform(c);
 	long code = 0;
 	curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
@@ -194,11 +240,23 @@ char *tc_http(const char *method, const char *url, const char *headers,
 	if (r != CURLE_OK) {
 		blog(LOG_WARNING, "[TotalChatron] fallo la conexion con %s: %s", url, curl_easy_strerror(r));
 		bfree(m.data);
+		bfree(hw.value);
 		return NULL;
 	}
 	*status = code;
+	if (header_value)
+		*header_value = hw.value;
+	else
+		bfree(hw.value);
+	if (out_len)
+		*out_len = m.len;
 	if (!m.data)
 		m.data = bzalloc(1);
 	return m.data;
 }
 #endif
+
+char *tc_http(const char *method, const char *url, const char *headers, const char *body, long *status)
+{
+	return tc_http_ex(method, url, headers, body, status, NULL, NULL, NULL);
+}

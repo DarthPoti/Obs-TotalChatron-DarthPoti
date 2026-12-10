@@ -20,6 +20,13 @@ static void set_err(char *err, size_t n, const char *m)
 		snprintf(err, n, "%s", m);
 }
 
+tc_ws_t *tc_ws_connect_ex(const char *url, const char *headers, char *err, size_t errlen);
+
+tc_ws_t *tc_ws_connect(const char *url, char *err, size_t errlen)
+{
+	return tc_ws_connect_ex(url, NULL, err, errlen);
+}
+
 #ifdef _WIN32
 /* ------------------------------------------------------------ Windows */
 #include <windows.h>
@@ -31,7 +38,7 @@ struct tc_ws {
 	struct dstr frag;
 };
 
-tc_ws_t *tc_ws_connect(const char *url, char *err, size_t errlen)
+tc_ws_t *tc_ws_connect_ex(const char *url, const char *headers, char *err, size_t errlen)
 {
 	wchar_t wurl[1024], host[256], path[768];
 	if (!MultiByteToWideChar(CP_UTF8, 0, url, -1, wurl, 1024)) {
@@ -66,7 +73,11 @@ tc_ws_t *tc_ws_connect(const char *url, char *err, size_t errlen)
 		goto fail;
 	if (!WinHttpSetOption(ws->req, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL, 0))
 		goto fail;
-	if (!WinHttpSendRequest(ws->req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, NULL, 0, 0, 0) ||
+	wchar_t whdr[4096] = L"";
+	if (headers && *headers)
+		MultiByteToWideChar(CP_UTF8, 0, headers, -1, whdr, 4096);
+	if (!WinHttpSendRequest(ws->req, whdr[0] ? whdr : WINHTTP_NO_ADDITIONAL_HEADERS, whdr[0] ? (DWORD)-1L : 0,
+				NULL, 0, 0, 0) ||
 	    !WinHttpReceiveResponse(ws->req, NULL))
 		goto fail;
 	DWORD code = 0, sz = sizeof(code);
@@ -289,7 +300,7 @@ static void b64(const uint8_t *in, size_t n, char *out)
 	out[o] = 0;
 }
 
-tc_ws_t *tc_ws_connect(const char *url, char *err, size_t errlen)
+tc_ws_t *tc_ws_connect_ex(const char *url, const char *headers, char *err, size_t errlen)
 {
 	bool tls = strncmp(url, "wss://", 6) == 0;
 	if (!tls && strncmp(url, "ws://", 5) != 0) {
@@ -334,8 +345,10 @@ tc_ws_t *tc_ws_connect(const char *url, char *err, size_t errlen)
 	struct dstr req = {0};
 	dstr_printf(&req,
 		    "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-		    "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nUser-Agent: Alertatron\r\n\r\n",
-		    path.array, hostport.array, key64);
+		    "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n%s%s\r\n",
+		    path.array, hostport.array, key64,
+		    headers && strstr(headers, "User-Agent:") ? "" : "User-Agent: " TC_USER_AGENT "\r\n",
+		    headers ? headers : "");
 	bool ok = send_all(ws, req.array, req.len);
 	dstr_free(&req);
 	if (!ok) {
