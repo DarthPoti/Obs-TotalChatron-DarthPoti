@@ -102,6 +102,7 @@ void tc_config_load(void)
 		GETI("voz_velocidad", voice_rate, -10, 10)
 		GETI("voz_volumen", voice_volume, 0, 100)
 		GETB("voz_nombres", voice_names)
+		GETS("voz_nombre", voice)
 		GETB("ocultar_comandos", hide_commands)
 		GETB("ocultar_bots", hide_bots)
 		GETB("ocultar_enlaces", hide_links)
@@ -159,6 +160,7 @@ static void save(const struct tc_config *c)
 	obs_data_set_int(d, "voz_velocidad", c->voice_rate);
 	obs_data_set_int(d, "voz_volumen", c->voice_volume);
 	obs_data_set_bool(d, "voz_nombres", c->voice_names);
+	obs_data_set_string(d, "voz_nombre", c->voice);
 	obs_data_set_bool(d, "ocultar_comandos", c->hide_commands);
 	obs_data_set_bool(d, "ocultar_bots", c->hide_bots);
 	obs_data_set_bool(d, "ocultar_enlaces", c->hide_links);

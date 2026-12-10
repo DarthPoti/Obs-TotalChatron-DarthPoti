@@ -22,6 +22,7 @@
 #include "chat-source.h"
 #include "config.h"
 #include "hub.h"
+#include "voice.h"
 #include "qtbridge.h"
 #include "version.h"
 
@@ -82,9 +83,20 @@ static void *demo_thread(void *arg)
 }
 
 /* TOTALCHATRON_CANALES: canales de prueba en lugar de los guardados.
- * TOTALCHATRON_ESTILO="estilo:fondo[:tamano]": estilo de prueba. */
+ * TOTALCHATRON_ESTILO="estilo:fondo[:tamano]": estilo de prueba.
+ * TOTALCHATRON_VOZ="modo[:voz]": enciende la voz (0 todo, 1 eventos, 2 mods/subs). */
 static void env_channels(void)
 {
+	const char *voz = getenv("TOTALCHATRON_VOZ");
+	if (voz && *voz) {
+		struct tc_config c;
+		tc_config_get(&c);
+		c.voice_on = true;
+		c.voice_mode = atoi(voz) % 3;
+		const char *name = strchr(voz, ':');
+		snprintf(c.voice, sizeof(c.voice), "%s", name ? name + 1 : "");
+		tc_config_set_temp(&c);
+	}
 	const char *sty = getenv("TOTALCHATRON_ESTILO");
 	if (sty && *sty) {
 		struct tc_config c;
@@ -185,6 +197,7 @@ bool obs_module_load(void)
 	tc_config_load();
 	env_channels();
 	tc_hub_init();
+	tc_voice_init();
 	const char *demo = getenv("TOTALCHATRON_DEMO");
 	if (demo && atof(demo) > 0) {
 		double *rate = bmalloc(sizeof(double));
@@ -218,5 +231,6 @@ void obs_module_unload(void)
 		pthread_join(demo_th, NULL);
 		demo_on = false;
 	}
+	tc_voice_shutdown();
 	tc_hub_shutdown();
 }

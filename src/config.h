@@ -37,6 +37,7 @@ struct tc_config {
 	int voice_rate;   /* -10..10 */
 	int voice_volume; /* 0-100 */
 	bool voice_names; /* decir "fulano dice" */
+	char voice[128];  /* nombre de la voz; vacio = la del sistema */
 	/* filtros */
 	bool hide_commands; /* mensajes que empiezan por ! */
 	bool hide_bots;     /* Nightbot, StreamElements, Moobot... */

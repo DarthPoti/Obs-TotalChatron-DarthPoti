@@ -138,6 +138,25 @@ struct Msg {
 
 /* Un solo almacen para la ventana y el panel acoplable. Pide al nucleo los
  * mensajes nuevos cada 150 ms. Nunca se destruye (vive lo que OBS). */
+/* Avisos del almacen: cada uno va atado a su widget y se olvida solo cuando
+ * el widget desaparece (al cerrar OBS el panel acoplable se destruye antes). */
+template<typename... Args> class Listeners {
+	std::vector<std::pair<QPointer<QObject>, std::function<void(Args...)>>> v;
+
+public:
+	void add(QObject *owner, std::function<void(Args...)> f) { v.emplace_back(owner, std::move(f)); }
+	void operator()(Args... a)
+	{
+		/* copia: un aviso puede crear o borrar widgets */
+		auto copy = v;
+		for (auto &p : copy)
+			if (p.first)
+				p.second(a...);
+		v.erase(std::remove_if(v.begin(), v.end(), [](auto &p) { return p.first.isNull(); }), v.end());
+	}
+};
+
+class Store;
 class Store : public QObject {
 	Q_DISABLE_COPY(Store)
 public:
@@ -145,6 +164,13 @@ public:
 	{
 		static Store *s = new Store();
 		return s;
+	}
+	/* al salir de OBS: no volver a pedir nada al nucleo (se va a descargar) */
+	static bool stopped;
+	void stop()
+	{
+		stopped = true;
+		timer.stop();
 	}
 	std::deque<std::shared_ptr<Msg>> msgs;
 	uint64_t last_seq = 0;
@@ -154,9 +180,9 @@ public:
 	/* actividad: marcas de tiempo por red y quien escribe mas */
 	std::deque<std::pair<int64_t, int>> recent;
 	std::map<QString, int> chatters;
-	std::vector<std::function<void(int added)>> on_new;
-	std::vector<std::function<void()>> on_status;
-	std::vector<std::function<void()>> on_emote;
+	Listeners<int> on_new;
+	Listeners<> on_status;
+	Listeners<> on_emote;
 
 	void emote_wanted(const std::string &url)
 	{
@@ -174,8 +200,7 @@ public:
 				[this, u, img]() {
 					loading.erase(u);
 					emotes[u] = img;
-					for (auto &f : on_emote)
-						f();
+					on_emote();
 				},
 				Qt::QueuedConnection);
 		});
@@ -192,6 +217,8 @@ private:
 	}
 	void poll()
 	{
+		if (stopped)
+			return;
 		static tc_ui_msg buf[64];
 		int added = 0;
 		for (;;) {
@@ -217,15 +244,13 @@ private:
 		while (!recent.empty() && recent.front().first < cut)
 			recent.pop_front();
 		if (added)
-			for (auto &f : on_new)
-				f(added);
+			on_new(added);
 		if (++status_tick >= 4 || status.empty()) {
 			status_tick = 0;
 			tc_ui_status st[TC_MAX_CHANNELS];
 			int n = A->status(st, TC_MAX_CHANNELS);
 			status.assign(st, st + n);
-			for (auto &f : on_status)
-				f();
+			on_status();
 		}
 	}
 };
@@ -458,14 +483,14 @@ public:
 		});
 		auto *st = Store::get();
 		model.rebuild();
-		st->on_new.push_back([this](int added) {
+		st->on_new.add(this, [this](int added) {
 			QPointer<ChatList> self(this);
 			bool f = follow;
 			model.append(added);
 			if (self && f)
 				scrollToBottom();
 		});
-		st->on_emote.push_back([this]() {
+		st->on_emote.add(this, [this]() {
 			model.relayout();
 			doItemsLayout();
 		});
@@ -492,6 +517,8 @@ protected:
 			scrollToBottom();
 	}
 };
+
+bool Store::stopped = false;
 
 /* ------------------------------------------------------------ piezas comunes */
 
@@ -635,8 +662,8 @@ public:
 			load_config();
 		});
 		auto *st = Store::get();
-		st->on_status.push_back([this]() { refresh_status(); });
-		st->on_new.push_back([this](int) {
+		st->on_status.add(this, [this]() { refresh_status(); });
+		st->on_new.add(this, [this](int) {
 			filters->update_counts();
 			if (activity->isVisible())
 				refresh_activity();
@@ -1133,6 +1160,8 @@ private:
 			c.voice_rate = voice_rate->value();
 			c.voice_volume = voice_vol->value();
 			c.voice_names = voice_names->isChecked();
+			snprintf(c.voice, sizeof(c.voice), "%s",
+				 voice_name->currentIndex() > 0 ? voice_name->currentText().toUtf8().constData() : "");
 			A->set_config(&c);
 			load_config();
 		};
@@ -1141,6 +1170,7 @@ private:
 		connect(voice_rate, &QSlider::sliderReleased, this, save);
 		connect(voice_vol, &QSlider::sliderReleased, this, save);
 		connect(voice_names, &QCheckBox::toggled, this, save);
+		connect(voice_name, QOverload<int>::of(&QComboBox::activated), this, save);
 		return w;
 	}
 
@@ -1347,6 +1377,10 @@ public:
 		voice_rate->setValue(c.voice_rate);
 		voice_vol->setValue(c.voice_volume);
 		voice_names->setChecked(c.voice_names);
+		{
+			int vi = c.voice[0] ? voice_name->findText(u8(c.voice)) : 0;
+			voice_name->setCurrentIndex(vi < 0 ? 0 : vi);
+		}
 		f_cmd->setChecked(c.hide_commands);
 		f_bots->setChecked(c.hide_bots);
 		f_links->setChecked(c.hide_links);
@@ -1520,7 +1554,7 @@ public:
 			c.voice_on = on;
 			A->set_config(&c);
 		});
-		Store::get()->on_status.push_back([this]() { refresh(); });
+		Store::get()->on_status.add(this, [this]() { refresh(); });
 		refresh();
 	}
 
@@ -1576,6 +1610,7 @@ extern "C" TC_PANEL_API void *tc_dock_create(int abi, const struct tc_core_api *
 
 extern "C" TC_PANEL_API void tc_panel_close(void)
 {
+	Store::get()->stop();
 	if (g_window) {
 		g_window->hide();
 		delete g_window.data();
