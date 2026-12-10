@@ -1,29 +1,33 @@
-/* TotalChatron by DarthPoti - carga del plugin (fase 0)
+/* TotalChatron by DarthPoti - multichat nativo de la gama Tron
  * Copyright (C) 2026 DarthPoti
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Fase 0: registra la fuente de chat y, para pruebas, conecta los canales
- * de la variable TOTALCHATRON_CANALES ("twitch:canal,kick:canal,youtube:@x,tiktok:@y").
- * El panel y la configuracion llegan en la fase 1. */
+ * Twitch, Kick, YouTube y TikTok en un panel (ventana aparte y acoplable)
+ * y en una fuente nativa para la escena, sin navegador por dentro.
+ *
+ * Pruebas: TOTALCHATRON_CANALES="twitch:canal,kick:canal,youtube:@x,tiktok:@y"
+ * sustituye los canales guardados (sin guardar), TOTALCHATRON_DEMO=mensajes
+ * por segundo manda mensajes de prueba y TOTALCHATRON_ABRIR_PANEL abre el
+ * panel al arrancar. */
 #include <obs-module.h>
+#include <obs-frontend-api.h>
 #include <util/bmem.h>
 #include <util/platform.h>
+#include <util/dstr.h>
+#include <util/threading.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include <util/dstr.h>
-#include <util/threading.h>
 #include "chat.h"
 #include "chat-source.h"
+#include "config.h"
+#include "hub.h"
 #include "qtbridge.h"
 #include "version.h"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("totalchatron", "es-ES")
-
-#define MAX_CONNS 16
-static tc_conn_t *conns[MAX_CONNS];
-static int n_conns;
+OBS_MODULE_AUTHOR("DarthPoti")
 
 /* Mensajes de prueba (TOTALCHATRON_DEMO=mensajes por segundo) */
 static volatile long demo_quit;
@@ -49,7 +53,7 @@ static void *demo_thread(void *arg)
 		m.id = bstrdup(id);
 		m.user = bstrdup(users[n % 7]);
 		m.user_id = bstrdup(users[n % 7]);
-		m.flags = n % 5 == 1 ? 0x2 : n % 5 == 3 ? 0x8 : 0;
+		m.flags = n % 5 == 1 ? TC_F_MOD : n % 5 == 3 ? TC_F_SUB : 0;
 		const char *t = texts[n % 8];
 		struct dstr txt = {0};
 		dstr_init(&txt);
@@ -69,7 +73,7 @@ static void *demo_thread(void *arg)
 		if (m.kind == TC_EV_PAID)
 			m.amount_text = bstrdup("5,00 EUR");
 		m.channel = "demo";
-		tc_chat_sources_broadcast(&m);
+		tc_hub_push(&m);
 		tc_msg_free(&m);
 		n++;
 		os_sleep_ms((uint32_t)(1000.0 / rate));
@@ -77,10 +81,31 @@ static void *demo_thread(void *arg)
 	return NULL;
 }
 
-static void on_msg(void *data, const tc_msg_t *m)
+/* TOTALCHATRON_CANALES: canales de prueba en lugar de los guardados */
+static void env_channels(void)
 {
-	(void)data;
-	tc_chat_sources_broadcast(m);
+	const char *env = getenv("TOTALCHATRON_CANALES");
+	if (!env || !*env)
+		return;
+	struct tc_config c;
+	tc_config_get(&c);
+	c.num_ch = 0;
+	char *copy = bstrdup(env), *save = NULL;
+	for (char *it = strtok_r(copy, ",", &save); it && c.num_ch < TC_MAX_CHANNELS; it = strtok_r(NULL, ",", &save)) {
+		char *colon = strchr(it, ':');
+		if (!colon)
+			continue;
+		*colon = 0;
+		struct tc_channel_cfg *ch = &c.ch[c.num_ch++];
+		ch->platform = !strcmp(it, "twitch") ? TC_TWITCH
+			       : !strcmp(it, "kick")  ? TC_KICK
+			       : !strcmp(it, "youtube") ? TC_YOUTUBE
+							: TC_TIKTOK;
+		snprintf(ch->channel, sizeof(ch->channel), "%s", colon + 1);
+		ch->enabled = true;
+	}
+	bfree(copy);
+	tc_config_set_temp(&c);
 }
 
 const char *obs_module_name(void)
@@ -90,45 +115,88 @@ const char *obs_module_name(void)
 
 const char *obs_module_description(void)
 {
-	return "Multichat nativo (Twitch, Kick, YouTube y TikTok) de la gama Tron. by DarthPoti";
+	return "TotalChatron by DarthPoti: multichat nativo de Twitch, Kick, YouTube y TikTok (gama Tron)";
+}
+
+static void open_panel(void *data)
+{
+	(void)data;
+	if (!tc_qt_panel_show())
+		blog(LOG_WARNING, "[TotalChatron] el panel no esta disponible (falta la parte Qt)");
+}
+
+static void test_open(enum obs_frontend_event ev, void *data)
+{
+	if (ev == OBS_FRONTEND_EVENT_FINISHED_LOADING)
+		open_panel(data);
+}
+
+/* La ventana del panel se abre sola la primera vez (la guia sale encima).
+ * El panel acoplable queda oculto: se activa en Paneles › TotalChatron. */
+static void first_open(enum obs_frontend_event ev, void *data)
+{
+	if (ev != OBS_FRONTEND_EVENT_FINISHED_LOADING)
+		return;
+	char *p = obs_module_config_path("estado.json");
+	if (!p)
+		return;
+	obs_data_t *st = obs_data_create_from_json_file_safe(p, "bak");
+	if (!st)
+		st = obs_data_create();
+	if (!obs_data_get_bool(st, "panel_abierto")) {
+		obs_data_set_bool(st, "panel_abierto", true);
+		char *dir = obs_module_config_path("");
+		if (dir) {
+			os_mkdirs(dir);
+			bfree(dir);
+		}
+		obs_data_save_json_safe(st, p, "tmp", "bak");
+		open_panel(data);
+	}
+	obs_data_release(st);
+	bfree(p);
 }
 
 bool obs_module_load(void)
 {
+	tc_pin_module();
 	tc_qt_init();
 	tc_chat_source_register();
-	const char *env = getenv("TOTALCHATRON_CANALES");
-	if (env && *env) {
-		char *copy = bstrdup(env), *save = NULL;
-		for (char *it = strtok_r(copy, ",", &save); it && n_conns < MAX_CONNS; it = strtok_r(NULL, ",", &save)) {
-			char *colon = strchr(it, ':');
-			if (!colon)
-				continue;
-			*colon = 0;
-			tc_platform_t p = !strcmp(it, "twitch") ? TC_TWITCH : !strcmp(it, "kick") ? TC_KICK
-				: !strcmp(it, "youtube") ? TC_YOUTUBE : TC_TIKTOK;
-			conns[n_conns++] = tc_conn_start(p, colon + 1, on_msg, NULL);
-		}
-		bfree(copy);
-	}
+	tc_config_load();
+	env_channels();
+	tc_hub_init();
 	const char *demo = getenv("TOTALCHATRON_DEMO");
 	if (demo && atof(demo) > 0) {
 		double *rate = bmalloc(sizeof(double));
 		*rate = atof(demo);
 		demo_on = pthread_create(&demo_th, NULL, demo_thread, rate) == 0;
 	}
-	blog(LOG_INFO, "[TotalChatron] version %s cargada (%d canales de prueba)", TC_VERSION, n_conns);
+	blog(LOG_INFO, "[TotalChatron] by DarthPoti, version %s cargado", TC_VERSION);
 	return true;
+}
+
+void obs_module_post_load(void)
+{
+	/* sin interfaz de OBS (pruebas) no hay menu ni panel */
+	if (!obs_frontend_get_main_window())
+		return;
+	tc_menu_add(obs_module_text("Menu.Panel"), obs_module_text("Menu.PanelPlano"), -1, open_panel, NULL);
+	tc_qt_dock_add();
+	if (getenv("TOTALCHATRON_ABRIR_PANEL"))
+		obs_frontend_add_event_callback(test_open, NULL);
+	else
+		obs_frontend_add_event_callback(first_open, NULL);
 }
 
 void obs_module_unload(void)
 {
+	obs_frontend_remove_event_callback(first_open, NULL);
+	obs_frontend_remove_event_callback(test_open, NULL);
+	tc_menu_shutdown();
 	if (demo_on) {
 		os_atomic_set_long(&demo_quit, 1);
 		pthread_join(demo_th, NULL);
 		demo_on = false;
 	}
-	for (int i = 0; i < n_conns; i++)
-		tc_conn_stop(conns[i]);
-	n_conns = 0;
+	tc_hub_shutdown();
 }

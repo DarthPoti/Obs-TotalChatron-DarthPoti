@@ -8,10 +8,11 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBOBS REQUIRED IMPORTED_TARGET libobs)
 find_package(CURL REQUIRED)
 find_package(ZLIB REQUIRED)
-find_package(Qt6 REQUIRED COMPONENTS Core Gui)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
 add_library(totalchatron MODULE
   src/plugin-main.c src/conn.c src/ws.c src/http.c
   src/twitch.c src/kick.c src/youtube.c src/tiktok.c
-  src/chat-source.c src/qtbridge.c src/raster-qt.cpp)
+  src/chat-source.c src/qtbridge.c src/raster-qt.cpp
+  src/config.c src/hub.c src/ui-core.c src/guide-qt.cpp src/panel-qt.cpp)
 set_target_properties(totalchatron PROPERTIES PREFIX "")
-target_link_libraries(totalchatron PRIVATE PkgConfig::LIBOBS CURL::libcurl ZLIB::ZLIB Qt6::Core Qt6::Gui)
+target_link_libraries(totalchatron PRIVATE PkgConfig::LIBOBS CURL::libcurl ZLIB::ZLIB Qt6::Core Qt6::Gui Qt6::Widgets)

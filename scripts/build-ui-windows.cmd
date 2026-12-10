@@ -23,9 +23,10 @@ if not "%VSDIR%"=="" call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul
 cl /nologo /std:c++17 /O2 /MD /EHsc /W3 /utf-8 /permissive- /Zc:__cplusplus /DNDEBUG ^
   /DCT_GUIDE_DLL /DQT_NO_DEBUG /DUNICODE /D_UNICODE ^
   /I"%QT_DIR%\include" /I"%QT_DIR%\include\QtCore" /I"%QT_DIR%\include\QtGui" /I"%QT_DIR%\include\QtWidgets" ^
-  "%ROOT%\src\raster-qt.cpp" /LD /Fo"%OUT%\\" /Fe"%OUT%\totalchatron-ui.dll" ^
+  "%ROOT%\src\raster-qt.cpp" "%ROOT%\src\guide-qt.cpp" "%ROOT%\src\panel-qt.cpp" /LD /Fo"%OUT%\\" /Fe"%OUT%\totalchatron-ui.dll" ^
   /link /NOLOGO "%QT_DIR%\lib\Qt6Widgets.lib" "%QT_DIR%\lib\Qt6Gui.lib" "%QT_DIR%\lib\Qt6Core.lib"
 if errorlevel 1 exit /b 1
 dumpbin /exports "%OUT%\totalchatron-ui.dll" | findstr tc_raster_card || exit /b 1
+dumpbin /exports "%OUT%\totalchatron-ui.dll" | findstr tc_panel_show || exit /b 1
 dumpbin /dependents "%OUT%\totalchatron-ui.dll"
 echo Listo: %OUT%\totalchatron-ui.dll

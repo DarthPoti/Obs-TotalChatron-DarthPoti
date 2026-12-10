@@ -35,6 +35,19 @@ static QColor lighten(const QColor &c, double k)
 		      int(c.blue() + (255 - c.blue()) * k));
 }
 
+/* Colores de nombre de Twitch muy oscuros (azul puro...) no se leen sobre
+ * fondo oscuro: aclarar hasta que se lean */
+static QColor readable(QColor c)
+{
+	for (int i = 0; i < 6; i++) {
+		double lum = 0.2126 * c.redF() + 0.7152 * c.greenF() + 0.0722 * c.blueF();
+		if (lum >= 0.42)
+			break;
+		c = lighten(c, 0.22);
+	}
+	return c;
+}
+
 static QColor argb(uint32_t v)
 {
 	return QColor((v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff, (v >> 24) & 0xff);
@@ -69,8 +82,8 @@ extern "C" TC_UI_API int tc_raster_card(int abi, const struct tc_raster_in *in, 
 	QColor name_col = lighten(net, 0.3);
 	if (in->color && *in->color && plat == TC_TWITCH) {
 		QColor uc(QString::fromUtf8(in->color));
-		if (uc.isValid() && uc.lightness() > 90)
-			name_col = uc;
+		if (uc.isValid())
+			name_col = readable(uc);
 	}
 
 	/* Texto con los emotes como imagenes vacias del tamano de la linea: el
@@ -103,17 +116,9 @@ extern "C" TC_UI_API int tc_raster_card(int abi, const struct tc_raster_in *in, 
 	if (in->amount && *in->amount)
 		html += QString("&nbsp;<span style=\"color:#e9b949;font-weight:600\">%1</span>").arg(esc(in->amount));
 
-	const bool event = in->kind == TC_EV_NOTICE || in->kind == TC_EV_PAID;
-	QString ev_label;
-	QColor ev_col(0x3e, 0x8f, 0xd6);
-	if (event) {
-		if (in->kind == TC_EV_PAID) {
-			ev_label = plat == TC_TIKTOK ? "REGALO" : "APOYO";
-			ev_col = QColor(0xe9, 0xb9, 0x49);
-		} else {
-			ev_label = "AVISO";
-		}
-	}
+	const bool event = in->label && *in->label;
+	const QString ev_label = event ? QString::fromUtf8(in->label).toUpper() : QString();
+	const QColor ev_col = argb(in->label_color ? in->label_color : 0xFF3E8FD6);
 
 	/* chip de la red al principio de la primera linea */
 	QFontMetrics cfm(chipf);

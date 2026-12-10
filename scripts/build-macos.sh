@@ -26,7 +26,7 @@ if [ -n "${QT_DIR:-}" ] && [ -d "$QT_DIR/lib/QtWidgets.framework" ]; then
   # dibujo de los mensajes: cabeceras del Qt de obs-deps; los simbolos de Qt los pone
   # OBS al cargar el plugin (-undefined dynamic_lookup)
   QF="$QT_DIR/lib"
-  for f in raster-qt; do
+  for f in raster-qt guide-qt panel-qt; do
     clang++ $ARCH -O2 -std=c++17 -fPIC -Wall -DQT_NO_DEBUG \
       -F"$QF" -I"$QF/QtCore.framework/Headers" -I"$QF/QtGui.framework/Headers" -I"$QF/QtWidgets.framework/Headers" \
       -I"$OBS_SRC/libobs" -c "$ROOT/src/$f.cpp" -o "$OUT/obj/$f.o"

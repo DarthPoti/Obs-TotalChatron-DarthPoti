@@ -36,6 +36,8 @@ enum {
 	TC_F_SUB = 1 << 3, /* sub en Twitch/Kick, miembro en YouTube, suscriptor en TikTok */
 	TC_F_FIRST = 1 << 4, /* primer mensaje en el canal (Twitch) */
 	TC_F_VERIFIED = 1 << 5,
+	TC_F_HIGHLIGHT = 1 << 6, /* destacado desde el panel (no viene de la red) */
+	TC_F_TEST = 1 << 7,      /* mensaje de prueba del panel */
 };
 
 typedef enum {

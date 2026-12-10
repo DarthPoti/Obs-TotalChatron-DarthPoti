@@ -21,6 +21,7 @@
 #include "http.h"
 #include "chat-source.h"
 #include "qtbridge.h"
+#include "config.h"
 
 /* ------------------------------------------------------------ estilo */
 
@@ -29,6 +30,7 @@ struct tc_style {
 	uint32_t bg, text;
 	int fade_top;
 	float enter_s;
+	char style[32], background[32];
 };
 
 static const struct tc_style default_style = {
@@ -36,7 +38,12 @@ static const struct tc_style default_style = {
 	.pad_x = 11, .pad_y = 7, .radius = 6,
 	.bg = 0xE011161D, .text = 0xFFE6EBF0,
 	.fade_top = 48, .enter_s = 0.22f,
+	.style = "tactico", .background = "placa",
 };
+
+/* ajustes actuales de la fuente (los pone el panel) */
+static struct tc_style g_style;
+static bool g_style_set;
 
 /* ------------------------------------------------------------ datos */
 
@@ -147,7 +154,7 @@ static char *cache_dir(void)
 }
 
 /* Descarga (una vez) y devuelve la ruta local con la extension buena */
-static char *fetch_emote(const char *url)
+char *tc_emote_fetch(const char *url)
 {
 	static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
 	if (!url || !*url)
@@ -206,13 +213,28 @@ static struct card *raster(struct tc_chat_source *s, const struct pending_msg *m
 	const struct tc_qt_fns *qt = tc_qt();
 	if (!qt->raster_card || !qt->raster_free)
 		return NULL;
+	pthread_mutex_lock(&s->mtx);
+	struct tc_style st = s->st;
+	pthread_mutex_unlock(&s->mtx);
 	struct tc_raster_style rs = {
-		.id = "tactico", .width = s->st.width, .font_px = s->st.font_px,
-		.pad_x = s->st.pad_x, .pad_y = s->st.pad_y, .radius = s->st.radius,
-		.bg = s->st.bg, .text = s->st.text, .font_body = "Inter", .font_label = "Oswald",
+		.id = st.style, .background = st.background, .width = st.width, .font_px = st.font_px,
+		.pad_x = st.pad_x, .pad_y = st.pad_y, .radius = st.radius,
+		.bg = st.bg, .text = st.text, .font_body = "Inter", .font_label = "Oswald",
 	};
+	const char *label = NULL;
+	uint32_t label_color = 0xFF3E8FD6;
+	if (m->flags & TC_F_HIGHLIGHT) {
+		label = obs_module_text("Etiqueta.Destacado");
+		label_color = 0xFFE9B949;
+	} else if (m->kind == TC_EV_PAID) {
+		label = obs_module_text(m->platform == TC_TIKTOK ? "Etiqueta.Regalo" : "Etiqueta.Apoyo");
+		label_color = 0xFFE9B949;
+	} else if (m->kind == TC_EV_NOTICE) {
+		label = obs_module_text("Etiqueta.Aviso");
+	}
 	struct tc_raster_in in = {
 		.platform = m->platform, .kind = m->kind, .flags = m->flags,
+		.label = label, .label_color = label_color,
 		.user = m->user, .color = m->color, .text = m->text, .amount = m->amount,
 		.emotes = m->em_pos, .num_emotes = m->num_emotes, .style = &rs,
 	};
@@ -275,7 +297,7 @@ static void *worker_loop(void *arg)
 		s->raster_ms += (double)(os_gettime_ns() - t0) / 1e6;
 		os_atomic_inc_long(&s->rendered);
 		for (int i = 0; i < c->num_emotes && !os_atomic_load_long(&s->quit); i++)
-			c->emotes[i].path = fetch_emote(m->em_url[i]);
+			c->emotes[i].path = tc_emote_fetch(m->em_url[i]);
 		pending_free(m);
 		pthread_mutex_lock(&s->mtx);
 		da_push_back(s->ready, &c);
@@ -380,6 +402,29 @@ void tc_chat_sources_broadcast(const tc_msg_t *m)
 	pthread_mutex_unlock(&g_sources_mtx);
 }
 
+void tc_chat_sources_set_style(const struct tc_config *c)
+{
+	struct tc_style st = default_style;
+	st.font_px = c->font_px;
+	st.max_msgs = c->max_msgs;
+	/* la separacion y los margenes crecen con la letra */
+	st.gap = st.gap * c->font_px / 17;
+	st.pad_x = st.pad_x * c->font_px / 17;
+	st.pad_y = st.pad_y * c->font_px / 17;
+	snprintf(st.style, sizeof(st.style), "%s", c->style);
+	snprintf(st.background, sizeof(st.background), "%s", c->background);
+	pthread_mutex_lock(&g_sources_mtx);
+	g_style = st;
+	g_style_set = true;
+	for (size_t i = 0; i < g_sources.num; i++) {
+		struct tc_chat_source *s = g_sources.array[i];
+		pthread_mutex_lock(&s->mtx);
+		s->st = st;
+		pthread_mutex_unlock(&s->mtx);
+	}
+	pthread_mutex_unlock(&g_sources_mtx);
+}
+
 tc_chat_source *tc_chat_source_from_obs(obs_source_t *src)
 {
 	return src ? (tc_chat_source *)obs_obj_get_data(src) : NULL;
@@ -396,7 +441,9 @@ static void *cs_create(obs_data_t *settings, obs_source_t *src)
 	UNUSED_PARAMETER(settings);
 	struct tc_chat_source *s = bzalloc(sizeof(*s));
 	s->src = src;
-	s->st = default_style;
+	pthread_mutex_lock(&g_sources_mtx);
+	s->st = g_style_set ? g_style : default_style;
+	pthread_mutex_unlock(&g_sources_mtx);
 	pthread_mutex_init(&s->mtx, NULL);
 	os_event_init(&s->wake, OS_EVENT_TYPE_AUTO);
 	s->worker_ok = pthread_create(&s->worker, NULL, worker_loop, s) == 0;
@@ -503,7 +550,8 @@ static void cs_render(void *data, gs_effect_t *effect)
 {
 	UNUSED_PARAMETER(effect);
 	struct tc_chat_source *s = data;
-	const struct tc_style *st = &s->st;
+	struct tc_style stc;
+	const struct tc_style *st = &stc;
 
 	/* 1. recoger tarjetas nuevas y borrados */
 	DARRAY(struct card *) fresh = {0};
@@ -511,6 +559,7 @@ static void cs_render(void *data, gs_effect_t *effect)
 	DARRAY(char *) dusers = {0};
 	bool clear;
 	pthread_mutex_lock(&s->mtx);
+	stc = s->st;
 	da_move(fresh, s->ready);
 	da_move(dids, s->del_ids);
 	da_move(dusers, s->del_users);

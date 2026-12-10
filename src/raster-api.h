@@ -28,7 +28,8 @@ struct tc_raster_emote_in {
 
 /* Estilo de la tarjeta (valores ya escalados a pixeles) */
 struct tc_raster_style {
-	const char *id;     /* "tactico"... */
+	const char *id;         /* estilo: "tactico"... */
+	const char *background; /* fondo: "placa"... */
 	int width;          /* ancho maximo de la tarjeta */
 	int font_px;
 	int pad_x, pad_y, radius;
@@ -43,6 +44,8 @@ struct tc_raster_in {
 	int kind;       /* tc_event_t */
 	uint32_t flags; /* TC_F_* */
 	const char *user, *color, *text, *amount;
+	const char *label;    /* rotulo de evento ("SUSCRIPCION", "DESTACADO"...) o NULL */
+	uint32_t label_color; /* 0xAARRGGBB */
 	const struct tc_raster_emote_in *emotes;
 	int num_emotes;
 	const struct tc_raster_style *style;
