@@ -1,10 +1,12 @@
 # TotalChatron by DarthPoti - compilacion en Windows, Mac y Linux
-# (de momento sin publicar versiones: solo deja los zips como artefactos)
+# Cada push deja los zips como artefactos. Solo se publica una version cuando
+# DarthPoti crea una etiqueta v* (p. ej. v1.0.0-beta.1).
 name: Compilar
 
 on:
   push:
     branches: [main, 'claude/**']
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -54,7 +56,7 @@ jobs:
           name: ui-windows
           path: deps/ui
       - name: Compilar
-        run: OBS_LIBOBS=deps/obs-studio/libobs ZLIB_SRC=deps/zlib-$ZLIB_VER UI_DLL=deps/ui/totalchatron-ui.dll scripts/build-windows.sh
+        run: V=0.0.0-dev; if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF#refs/tags/v}"; fi; VERSION=$V OBS_LIBOBS=deps/obs-studio/libobs ZLIB_SRC=deps/zlib-$ZLIB_VER UI_DLL=deps/ui/totalchatron-ui.dll scripts/build-windows.sh
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -69,7 +71,7 @@ jobs:
       - name: Herramientas
         run: sudo apt-get update && sudo apt-get install -y libobs-dev libcurl4-openssl-dev zlib1g-dev qt6-base-dev pkg-config
       - name: Compilar
-        run: scripts/build-linux.sh
+        run: V=0.0.0-dev; if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF#refs/tags/v}"; fi; VERSION=$V scripts/build-linux.sh
       - name: Prueba de conectores (compila)
         run: tests/build.sh
       - uses: actions/upload-artifact@v4
@@ -88,8 +90,39 @@ jobs:
           curl -fsSL -o qt6.tar.xz "https://github.com/obsproject/obs-deps/releases/download/$QT_DEPS/macos-deps-qt6-$QT_DEPS-universal.tar.xz"
           mkdir -p qt6 && tar -xf qt6.tar.xz -C qt6
       - name: Compilar
-        run: OBS_SRC=deps/obs-studio QT_DIR=deps/qt6 scripts/build-macos.sh
+        run: V=0.0.0-dev; if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF#refs/tags/v}"; fi; VERSION=$V OBS_SRC=deps/obs-studio QT_DIR=deps/qt6 scripts/build-macos.sh
       - uses: actions/upload-artifact@v4
         with:
           name: macos
           path: build/macos/*.zip
+
+  publicar:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos
+          path: dist
+      - name: Huellas SHA-256 (las comprueba el actualizador)
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Descripcion (cabecera + novedades de esta version)
+        run: scripts/notas-release.sh "${GITHUB_REF_NAME#v}" > notas.md && cat notas.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: TotalChatron ${{ github.ref_name }}
+          body_path: notas.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: dist/*
