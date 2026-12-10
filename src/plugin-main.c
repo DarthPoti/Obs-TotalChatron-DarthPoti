@@ -81,9 +81,29 @@ static void *demo_thread(void *arg)
 	return NULL;
 }
 
-/* TOTALCHATRON_CANALES: canales de prueba en lugar de los guardados */
+/* TOTALCHATRON_CANALES: canales de prueba en lugar de los guardados.
+ * TOTALCHATRON_ESTILO="estilo:fondo[:tamano]": estilo de prueba. */
 static void env_channels(void)
 {
+	const char *sty = getenv("TOTALCHATRON_ESTILO");
+	if (sty && *sty) {
+		struct tc_config c;
+		tc_config_get(&c);
+		char buf[96];
+		snprintf(buf, sizeof(buf), "%s", sty);
+		char *bgp = strchr(buf, ':');
+		if (bgp) {
+			*bgp++ = 0;
+			char *sz = strchr(bgp, ':');
+			if (sz) {
+				*sz++ = 0;
+				c.font_px = atoi(sz);
+			}
+			snprintf(c.background, sizeof(c.background), "%s", bgp);
+		}
+		snprintf(c.style, sizeof(c.style), "%s", buf);
+		tc_config_set_temp(&c);
+	}
 	const char *env = getenv("TOTALCHATRON_CANALES");
 	if (!env || !*env)
 		return;

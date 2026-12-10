@@ -9,6 +9,8 @@
  * el tiempo. Estilo Tactico con fondo Placa. */
 #include <obs-module.h>
 #include <graphics/image-file.h>
+#include <graphics/vec4.h>
+#include <graphics/math-defs.h>
 #include <util/platform.h>
 #include <util/threading.h>
 #include <util/darray.h>
@@ -16,6 +18,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "chat.h"
 #include "http.h"
@@ -25,12 +28,31 @@
 
 /* ------------------------------------------------------------ estilo */
 
+/* Entradas de cada estilo (diseno de Patricia, < 0,5 s) */
+enum anim {
+	AN_SLIDE,  /* desliza 24 px desde la izquierda, 220 ms */
+	AN_NEON,   /* fundido + encendido, 400 ms */
+	AN_POP,    /* escala 0,85 -> 1 con rebote, 260 ms */
+	AN_FADE,   /* fundido 150 ms */
+	AN_NONE,   /* Visor: sin animacion (accesibilidad) */
+	AN_RISE,   /* sube 24 px + fundido, 260 ms */
+	AN_TYPE,   /* tecleo de izquierda a derecha, 18 ms por letra (max 600) */
+	AN_HOLO,   /* barrido de arriba abajo con borde brillante, 500 ms */
+	AN_SWEEP,  /* barra roja que barre y destapa, 280 ms */
+	AN_FLASH,  /* destello blanco + desliza 14 px, 180 ms */
+	AN_GLITCH, /* cortes y saltos de senal rota, 320 ms */
+};
+
 struct tc_style {
 	int width, height, font_px, gap, max_msgs, pad_x, pad_y, radius;
 	uint32_t bg, text;
 	int fade_top;
 	float enter_s;
 	char style[32], background[32];
+	int card_w;    /* ancho maximo de cada mensaje */
+	int margin;    /* margen dentro de la fuente */
+	int anim;      /* enum anim */
+	bool ticker;   /* Teletipo: franja horizontal */
 };
 
 static const struct tc_style default_style = {
@@ -39,6 +61,7 @@ static const struct tc_style default_style = {
 	.bg = 0xE011161D, .text = 0xFFE6EBF0,
 	.fade_top = 48, .enter_s = 0.22f,
 	.style = "tactico", .background = "placa",
+	.card_w = 560, .margin = 0, .anim = AN_SLIDE, .ticker = false,
 };
 
 /* ajustes actuales de la fuente (los pone el panel) */
@@ -72,6 +95,8 @@ struct card {
 	int num_emotes;
 	double born; /* reloj de la fuente cuando se mostro */
 	float y;     /* posicion animada (-1 = aun sin colocar) */
+	float x;     /* Teletipo: posicion horizontal */
+	int chars;   /* letras del texto (tecleo de Terminal) */
 	bool gone;
 };
 
@@ -100,6 +125,7 @@ struct tc_chat_source {
 	DARRAY(struct card *) shown;
 	DARRAY(struct emote_tex) emotes;
 	double clock;
+	double ticker_clock; /* Teletipo: reloj del ultimo paso */
 
 	/* metricas para la prueba (las escribe el hilo de dibujo) */
 	volatile long rendered;
@@ -217,7 +243,7 @@ static struct card *raster(struct tc_chat_source *s, const struct pending_msg *m
 	struct tc_style st = s->st;
 	pthread_mutex_unlock(&s->mtx);
 	struct tc_raster_style rs = {
-		.id = st.style, .background = st.background, .width = st.width, .font_px = st.font_px,
+		.id = st.style, .background = st.background, .width = st.card_w, .font_px = st.font_px,
 		.pad_x = st.pad_x, .pad_y = st.pad_y, .radius = st.radius,
 		.bg = st.bg, .text = st.text, .font_body = "Inter", .font_label = "Oswald",
 	};
@@ -232,8 +258,17 @@ static struct card *raster(struct tc_chat_source *s, const struct pending_msg *m
 	} else if (m->kind == TC_EV_NOTICE) {
 		label = obs_module_text("Etiqueta.Aviso");
 	}
+	char hhmm[8];
+	time_t now = time(NULL);
+	struct tm tmv;
+#ifdef _WIN32
+	localtime_s(&tmv, &now);
+#else
+	localtime_r(&now, &tmv);
+#endif
+	strftime(hhmm, sizeof(hhmm), "%H:%M", &tmv);
 	struct tc_raster_in in = {
-		.platform = m->platform, .kind = m->kind, .flags = m->flags,
+		.platform = m->platform, .kind = m->kind, .flags = m->flags, .time = hhmm,
 		.label = label, .label_color = label_color,
 		.user = m->user, .color = m->color, .text = m->text, .amount = m->amount,
 		.emotes = m->em_pos, .num_emotes = m->num_emotes, .style = &rs,
@@ -262,6 +297,8 @@ static struct card *raster(struct tc_chat_source *s, const struct pending_msg *m
 		}
 	}
 	c->y = -1;
+	c->x = -1;
+	c->chars = (int)strlen(m->user) + (int)strlen(m->text);
 	qt->raster_free(&out);
 	return c;
 }
@@ -413,6 +450,39 @@ void tc_chat_sources_set_style(const struct tc_config *c)
 	st.pad_y = st.pad_y * c->font_px / 17;
 	snprintf(st.style, sizeof(st.style), "%s", c->style);
 	snprintf(st.background, sizeof(st.background), "%s", c->background);
+	const char *id = st.style;
+	const int k = c->font_px; /* separaciones a escala (estan a 17 px) */
+	st.anim = !strcmp(id, "neon") ? AN_NEON
+		  : !strcmp(id, "capsulas") ? AN_POP
+		  : !strcmp(id, "rafaga") ? AN_FADE
+		  : !strcmp(id, "visor") ? AN_NONE
+		  : !strcmp(id, "columna") ? AN_RISE
+		  : !strcmp(id, "terminal") ? AN_TYPE
+		  : !strcmp(id, "holo") ? AN_HOLO
+		  : !strcmp(id, "vanguardia") ? AN_SWEEP
+		  : !strcmp(id, "escuadra") ? AN_FLASH
+					     : AN_SLIDE;
+	if (st.anim == AN_SLIDE && !strcmp(st.background, "interferencia"))
+		st.anim = AN_GLITCH;
+	st.gap = 6 * k / 17;
+	if (!strcmp(id, "rafaga"))
+		st.gap = 2 * k / 17;
+	else if (!strcmp(id, "visor"))
+		st.gap = 8 * k / 17;
+	if (!strcmp(id, "columna")) { /* lienzo vertical 1080x1920 */
+		st.width = 1080;
+		st.height = 1920;
+		st.margin = 40;
+		st.gap = 12 * k / 17;
+		st.card_w = st.width - 2 * st.margin;
+	} else if (!strcmp(id, "teletipo")) { /* franja de 1920 x 52 */
+		st.width = 1920;
+		st.height = 52;
+		st.ticker = true;
+		st.card_w = 4000;
+	} else {
+		st.card_w = st.width;
+	}
 	pthread_mutex_lock(&g_sources_mtx);
 	g_style = st;
 	g_style_set = true;
@@ -493,12 +563,20 @@ static void cs_destroy(void *data)
 
 static uint32_t cs_width(void *data)
 {
-	return (uint32_t)((struct tc_chat_source *)data)->st.width;
+	struct tc_chat_source *s = data;
+	pthread_mutex_lock(&s->mtx);
+	uint32_t w = (uint32_t)s->st.width;
+	pthread_mutex_unlock(&s->mtx);
+	return w;
 }
 
 static uint32_t cs_height(void *data)
 {
-	return (uint32_t)((struct tc_chat_source *)data)->st.height;
+	struct tc_chat_source *s = data;
+	pthread_mutex_lock(&s->mtx);
+	uint32_t h = (uint32_t)s->st.height;
+	pthread_mutex_unlock(&s->mtx);
+	return h;
 }
 
 static void cs_tick(void *data, float seconds)
@@ -511,15 +589,40 @@ static void cs_tick(void *data, float seconds)
 			gs_image_file_tick(&s->emotes.array[i].img, ns);
 }
 
+static float clamp01(float t)
+{
+	return t < 0 ? 0 : t > 1 ? 1 : t;
+}
+
 static float ease_out_cubic(float t)
 {
-	t = t < 0 ? 0 : t > 1 ? 1 : t;
-	float u = 1 - t;
+	float u = 1 - clamp01(t);
 	return 1 - u * u * u;
 }
 
-static void draw_tex(gs_texture_t *tex, float x, float y, float w, float h, float alpha, bool premult)
+static float ease_out_quart(float t)
 {
+	float u = 1 - clamp01(t);
+	return 1 - u * u * u * u;
+}
+
+static float ease_out_back(float t) /* rebote de Capsulas */
+{
+	t = clamp01(t);
+	const float c1 = 1.56f, c3 = c1 + 1;
+	float u = t - 1;
+	return 1 + c3 * u * u * u + c1 * u * u;
+}
+
+/* Textura (o un trozo de ella: sx,sy,sw,sh en pixeles; sw = 0 = entera)
+ * dibujada en x,y con tamano w,h y transparencia */
+static void draw_tex_part(gs_texture_t *tex, float x, float y, float w, float h, float alpha, bool premult, uint32_t sx,
+			  uint32_t sy, uint32_t sw, uint32_t sh)
+{
+	if (!tex)
+		return;
+	const uint32_t tw = gs_texture_get_width(tex), th = gs_texture_get_height(tex);
+	const bool part = sw && sh && (sx || sy || sw != tw || sh != th);
 	gs_effect_t *eff = obs_get_base_effect(OBS_EFFECT_DEFAULT);
 	gs_eparam_t *img = gs_effect_get_param_by_name(eff, "image");
 	gs_eparam_t *mul = gs_effect_get_param_by_name(eff, "multiplier");
@@ -532,8 +635,35 @@ static void draw_tex(gs_texture_t *tex, float x, float y, float w, float h, floa
 		gs_blend_function_separate(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA, GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 	gs_matrix_push();
 	gs_matrix_translate3f(x, y, 0);
-	while (gs_effect_loop(eff, "DrawMultiply"))
-		gs_draw_sprite(tex, 0, (uint32_t)w, (uint32_t)h);
+	if (part && (w != (float)sw || h != (float)sh))
+		gs_matrix_scale3f(w / (float)sw, h / (float)sh, 1);
+	while (gs_effect_loop(eff, "DrawMultiply")) {
+		if (part)
+			gs_draw_sprite_subregion(tex, 0, sx, sy, sw, sh);
+		else
+			gs_draw_sprite(tex, 0, (uint32_t)w, (uint32_t)h);
+	}
+	gs_matrix_pop();
+	gs_blend_state_pop();
+}
+
+/* Rectangulo de color liso (destellos, barras, franja del Teletipo) */
+static void draw_rect(float x, float y, float w, float h, uint32_t argb, float alpha)
+{
+	if (w <= 0 || h <= 0)
+		return;
+	gs_effect_t *eff = obs_get_base_effect(OBS_EFFECT_SOLID);
+	gs_eparam_t *col = gs_effect_get_param_by_name(eff, "color");
+	struct vec4 c;
+	vec4_from_rgba(&c, ((argb >> 16) & 0xff) | (argb & 0xff00) | ((argb & 0xff) << 16) |
+				   ((uint32_t)(((argb >> 24) & 0xff) * clamp01(alpha)) << 24));
+	gs_effect_set_vec4(col, &c);
+	gs_blend_state_push();
+	gs_blend_function(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA);
+	gs_matrix_push();
+	gs_matrix_translate3f(x, y, 0);
+	while (gs_effect_loop(eff, "Solid"))
+		gs_draw_sprite(NULL, 0, (uint32_t)w, (uint32_t)h);
 	gs_matrix_pop();
 	gs_blend_state_pop();
 }
@@ -544,6 +674,131 @@ static struct emote_tex *find_emote(struct tc_chat_source *s, const char *path)
 		if (!strcmp(s->emotes.array[i].path, path))
 			return &s->emotes.array[i];
 	return NULL;
+}
+
+/* Como va cada tarjeta en este momento de su entrada */
+struct pose {
+	float dx, dy, alpha, scale; /* desplazamiento, transparencia, escala */
+	float show_w, show_h;       /* parte visible (0-1) */
+	float flash;                /* destello blanco encima (0-1) */
+	float bar_x0, bar_x1;       /* barra roja de Vanguardia (0-1, -1 = no) */
+	float line_y;               /* linea brillante de Holograma (0-1, -1 = no) */
+};
+
+static struct pose pose_for(const struct tc_style *st, const struct card *c, double age)
+{
+	struct pose p = {0, 0, 1, 1, 1, 1, 0, -1, -1, -1};
+	const float t = (float)age;
+	switch (st->anim) {
+	case AN_SLIDE:
+		p.alpha = ease_out_cubic(t / 0.22f);
+		p.dx = -24.f * (1 - p.alpha);
+		break;
+	case AN_NEON: /* el encendido del halo: fundido algo mas lento */
+		p.alpha = ease_out_cubic(t / 0.4f);
+		break;
+	case AN_POP:
+		p.alpha = clamp01(t / 0.12f);
+		p.scale = 0.85f + 0.15f * ease_out_back(t / 0.26f);
+		break;
+	case AN_FADE:
+		p.alpha = clamp01(t / 0.15f);
+		break;
+	case AN_NONE:
+		break;
+	case AN_RISE:
+		p.alpha = clamp01(t / 0.26f);
+		p.dy = 24.f * (1 - ease_out_cubic(t / 0.26f));
+		break;
+	case AN_TYPE: {
+		float dur = c->chars * 0.018f;
+		dur = dur < 0.15f ? 0.15f : dur > 0.6f ? 0.6f : dur;
+		/* por saltos de letra, como un teclado */
+		float steps = (float)(c->chars > 0 ? c->chars : 20);
+		p.show_w = (float)((int)(clamp01(t / dur) * steps)) / steps;
+		if (p.show_w < 0.04f)
+			p.show_w = 0.04f;
+		break;
+	}
+	case AN_HOLO: {
+		float e = ease_out_cubic(t / 0.5f);
+		p.show_h = e;
+		p.line_y = t < 0.5f ? e : -1;
+		break;
+	}
+	case AN_SWEEP: {
+		float e = ease_out_quart(t / 0.28f);
+		p.show_w = e;
+		if (t < 0.28f) { /* barra que cubre y luego se recoge por la derecha */
+			float k = t / 0.28f;
+			p.bar_x0 = k < 0.6f ? 0 : (k - 0.6f) / 0.4f;
+			p.bar_x1 = e;
+		}
+		break;
+	}
+	case AN_FLASH:
+		p.alpha = clamp01(t / 0.18f);
+		p.dx = -14.f * (1 - p.alpha);
+		p.flash = t < 0.3f ? 0.7f * (1 - t / 0.3f) : 0;
+		break;
+	case AN_GLITCH: {
+		if (t < 0.32f) {
+			int step = (int)(t / 0.064f);
+			static const float jx[5] = {-8, 6, -3, 2, 0};
+			static const float vis[5] = {0.35f, 0.4f, 0.3f, 0.4f, 1};
+			p.alpha = step == 0 ? 0.6f : 1;
+			p.dx = jx[step > 4 ? 4 : step];
+			p.show_h = vis[step > 4 ? 4 : step];
+		}
+		break;
+	}
+	}
+	return p;
+}
+
+/* Dibuja una tarjeta con su pose y sus emotes encima */
+static void draw_card(struct tc_chat_source *s, struct card *c, float x, float y, struct pose *p, float fade)
+{
+	const float w = (float)c->w, h = (float)c->h;
+	const float alpha = p->alpha * fade;
+	if (alpha <= 0.01f)
+		return;
+	gs_matrix_push();
+	if (p->scale != 1) { /* escalar desde la esquina de abajo a la izquierda */
+		gs_matrix_translate3f(x, y + h, 0);
+		gs_matrix_scale3f(p->scale, p->scale, 1);
+		gs_matrix_translate3f(-x, -(y + h), 0);
+	}
+	uint32_t sw = (uint32_t)(w * clamp01(p->show_w)), sh = (uint32_t)(h * clamp01(p->show_h));
+	if (sw < 1 || sh < 1) {
+		gs_matrix_pop();
+		return;
+	}
+	draw_tex_part(c->tex, x + p->dx, y + p->dy, (float)sw, (float)sh, alpha, true, 0, 0, sw, sh);
+	for (int k = 0; k < c->num_emotes; k++) {
+		struct emote_ref *e = &c->emotes[k];
+		struct emote_tex *et = e->path ? find_emote(s, e->path) : NULL;
+		if (!et || !et->ready || e->w <= 0)
+			continue;
+		if (e->x + e->w * 0.5f > (float)sw || e->y + e->h * 0.5f > (float)sh)
+			continue; /* aun sin destapar */
+		gs_image_file_t *im = &et->img;
+		/* respetar la proporcion del emote */
+		float ar = im->cx && im->cy ? (float)im->cx / (float)im->cy : 1.f;
+		float dw = ar >= 1 ? e->w : e->h * ar, dh = ar >= 1 ? e->w / ar : e->h;
+		draw_tex_part(im->texture, x + p->dx + e->x + (e->w - dw) / 2, y + p->dy + e->y + (e->h - dh) / 2, dw, dh, alpha,
+			      false, 0, 0, 0, 0);
+	}
+	if (p->flash > 0)
+		draw_rect(x + p->dx, y + p->dy, (float)sw, (float)sh, 0xFFFFFFFF, p->flash * fade);
+	if (p->bar_x0 >= 0 && p->bar_x1 > p->bar_x0)
+		draw_rect(x + p->dx + w * p->bar_x0, y + p->dy, w * (p->bar_x1 - p->bar_x0), h, 0xFFCF4655, fade);
+	if (p->line_y >= 0) {
+		float ly = y + p->dy + h * p->line_y;
+		draw_rect(x + p->dx, ly - 4, w, 8, 0xFF8CBFFF, 0.35f * fade);
+		draw_rect(x + p->dx, ly - 1, w, 2, 0xFFCFE6FF, fade);
+	}
+	gs_matrix_pop();
 }
 
 static void cs_render(void *data, gs_effect_t *effect)
@@ -575,7 +830,7 @@ static void cs_render(void *data, gs_effect_t *effect)
 			blog(LOG_WARNING, "[TotalChatron] no se pudo crear la textura %dx%d", c->w, c->h);
 		bfree(c->rgba); /* ya esta en la GPU */
 		c->rgba = NULL;
-		c->born = s->clock;
+		c->born = -1; /* empieza a contar cuando se ve */
 		for (int k = 0; k < c->num_emotes; k++) {
 			const char *path = c->emotes[k].path;
 			if (!path || find_emote(s, path))
@@ -607,19 +862,19 @@ static void cs_render(void *data, gs_effect_t *effect)
 
 	/* 2. quitar lo borrado y lo que sobra */
 	for (size_t i = 0; i < s->shown.num;) {
-		if (s->shown.array[i]->gone) {
+		if (s->shown.array[i]->gone || !s->shown.array[i]->tex) {
 			card_free(s->shown.array[i]);
 			da_erase(s->shown, i);
 		} else {
 			i++;
 		}
 	}
-	while ((int)s->shown.num > st->max_msgs + 2) {
+	const int keep = st->ticker ? 60 : st->max_msgs + 2;
+	while ((int)s->shown.num > keep) {
 		card_free(s->shown.array[0]);
 		da_erase(s->shown, 0);
 	}
 
-	/* 3. colocar de abajo arriba y dibujar */
 	for (size_t i = 0; i < s->emotes.num; i++)
 		if (s->emotes.array[i].ready && s->emotes.array[i].img.is_animated_gif)
 			gs_image_file_update_texture(&s->emotes.array[i].img);
@@ -630,38 +885,73 @@ static void cs_render(void *data, gs_effect_t *effect)
 			blog(LOG_INFO, "[TotalChatron] debug: %d tarjetas, reloj %.2f", (int)s->shown.num, s->clock);
 		}
 	}
-	float bottom = (float)st->height;
+
+	/* 3a. Teletipo: franja abajo y mensajes que pasan de derecha a izquierda */
+	if (st->ticker) {
+		const float band = 48.f * st->font_px / 17.f, H = (float)st->height, W = (float)st->width;
+		draw_rect(0, H - band, W, band, 0xD10A0D12, 1);
+		draw_rect(0, H - band - 2, W * 0.5f, 2, 0xFFCF4655, 1);
+		draw_rect(W * 0.5f, H - band - 2, W * 0.5f, 2, 0xFF3E8FD6, 1);
+		const float speed = 90.f * st->font_px / 17.f, sep = 29.f * st->font_px / 17.f;
+		float tail = 0; /* donde acaba el ultimo mensaje */
+		for (size_t i = 0; i < s->shown.num; i++) {
+			struct card *c = s->shown.array[i];
+			if (c->x < 0 && c->born < 0) { /* entra por la derecha, detras del anterior */
+				c->x = tail > W ? tail : W;
+				c->born = s->clock;
+			}
+			tail = c->x + (float)c->w + sep;
+		}
+		const float dt = s->shown.num ? 1.f / 60.f : 0; /* se mueve con el reloj */
+		float step = s->ticker_clock <= 0 ? dt : (float)(s->clock - s->ticker_clock);
+		if (step < 0 || step > 0.25f)
+			step = dt;
+		s->ticker_clock = s->clock;
+		for (size_t i = 0; i < s->shown.num;) {
+			struct card *c = s->shown.array[i];
+			c->x -= speed * step;
+			if (c->x + (float)c->w < 0) {
+				card_free(c);
+				da_erase(s->shown, i);
+				continue;
+			}
+			struct pose p = {0, 0, 1, 1, 1, 1, 0, -1, -1, -1};
+			float y = H - band + (band - (float)c->h) / 2;
+			draw_card(s, c, c->x, y, &p, 1);
+			/* rombo rojo/azul entre mensajes */
+			float rx = c->x + (float)c->w + sep / 2, ry = H - band / 2, d = 6.5f * st->font_px / 17.f;
+			gs_matrix_push();
+			gs_matrix_translate3f(rx, ry, 0);
+			gs_matrix_rotaa4f(0, 0, 1, RAD(45));
+			draw_rect(-d / 2, -d / 2, d / 2, d, 0xFFCF4655, 1);
+			draw_rect(0, -d / 2, d / 2, d, 0xFF3E8FD6, 1);
+			gs_matrix_pop();
+			i++;
+		}
+		return;
+	}
+
+	/* 3b. columna: de abajo arriba, con fundido arriba */
+	float bottom = (float)(st->height - st->margin);
 	for (int i = (int)s->shown.num - 1; i >= 0; i--) {
 		struct card *c = s->shown.array[i];
-		if (!c->tex)
-			continue;
-		float h = (float)c->h, w = (float)c->w;
+		float h = (float)c->h;
 		float target = bottom - h;
 		if (c->y < 0) /* sube suave hasta su sitio */
 			c->y = target;
 		else
 			c->y += (target - c->y) * 0.25f;
 		bottom = target - (float)st->gap;
-		float t = (float)((s->clock - c->born) / st->enter_s);
-		float slide = (1 - ease_out_cubic(t)) * -40.f;
-		float alpha = ease_out_cubic(t);
-		if (c->y < st->fade_top)
-			alpha *= c->y <= 0 ? 0.f : c->y / (float)st->fade_top;
-		if (alpha <= 0.01f)
+		if (c->born < 0)
+			c->born = s->clock;
+		struct pose p = pose_for(st, c, s->clock - c->born);
+		float fade = 1;
+		const float top = (float)(st->margin + st->fade_top);
+		if (c->y < top)
+			fade = c->y <= st->margin ? 0.f : (c->y - (float)st->margin) / (float)st->fade_top;
+		if (fade <= 0.01f)
 			continue;
-		draw_tex(c->tex, slide, c->y, w, h, alpha, true);
-		for (int k = 0; k < c->num_emotes; k++) {
-			struct emote_ref *e = &c->emotes[k];
-			struct emote_tex *et = e->path ? find_emote(s, e->path) : NULL;
-			if (!et || !et->ready)
-				continue;
-			gs_image_file_t *im = &et->img;
-			/* respetar la proporcion del emote */
-			float ar = im->cx && im->cy ? (float)im->cx / (float)im->cy : 1.f;
-			float dw = ar >= 1 ? e->w : e->h * ar, dh = ar >= 1 ? e->w / ar : e->h;
-			draw_tex(im->texture, slide + e->x + (e->w - dw) / 2, c->y + e->y + (e->h - dh) / 2, dw, dh,
-				 alpha, false);
-		}
+		draw_card(s, c, (float)st->margin, c->y, &p, fade);
 	}
 }
 

@@ -44,6 +44,7 @@ struct tc_raster_in {
 	int kind;       /* tc_event_t */
 	uint32_t flags; /* TC_F_* */
 	const char *user, *color, *text, *amount;
+	const char *time;     /* "21:04" (Terminal, Ventana) */
 	const char *label;    /* rotulo de evento ("SUSCRIPCION", "DESTACADO"...) o NULL */
 	uint32_t label_color; /* 0xAARRGGBB */
 	const struct tc_raster_emote_in *emotes;

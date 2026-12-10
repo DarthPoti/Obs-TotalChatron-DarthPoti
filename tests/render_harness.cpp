@@ -33,7 +33,7 @@ static double cpu_ms()
 static gs_texrender_t *tr;
 static gs_stagesurf_t *st;
 static obs_source_t *src;
-static const uint32_t W = 560, H = 900;
+static uint32_t W = 560, H = 900; /* tamano de la fuente (segun el estilo) */
 
 static void save_ppm(const char *path)
 {
@@ -132,19 +132,24 @@ int main(int argc, char **argv)
 	printf("fuente: %s (%ux%u)\n", src ? obs_source_get_name(src) : "NULA", obs_source_get_width(src),
 	       obs_source_get_height(src));
 	obs_set_output_source(0, src);
+	if (src && obs_source_get_width(src)) {
+		W = obs_source_get_width(src);
+		H = obs_source_get_height(src);
+	}
 	obs_enter_graphics();
 	tr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	st = gs_stagesurface_create(W, H, GS_RGBA);
 	obs_leave_graphics();
 
 	std::vector<double> v;
+	const int shot_every = getenv("TC_CAPTURA") ? atoi(getenv("TC_CAPTURA")) : 240;
 	char path[1024];
 	int shots = 0;
 	uint64_t start = os_gettime_ns();
 	for (int i = 0; (os_gettime_ns() - start) / 1e9 < secs; i++) {
 		app.processEvents();
 		const char *shot = nullptr;
-		if (i > 0 && i % 240 == 0 && shots < 4) {
+		if (i > 0 && i % shot_every == 0 && shots < 4) {
 			snprintf(path, sizeof(path), "%s/captura-%d.ppm", argv[3], ++shots);
 			shot = path;
 		}
