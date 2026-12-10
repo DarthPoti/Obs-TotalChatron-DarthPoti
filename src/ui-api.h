@@ -85,6 +85,8 @@ struct tc_core_api {
 	bool (*data_path)(const char *rel, char *out, size_t n);
 	/* voces del sistema (para la lista); false si i se pasa */
 	bool (*voice_at)(int i, char *name, size_t n);
+	/* dice una frase de prueba con la voz, velocidad y volumen guardados */
+	void (*voice_test)(void);
 };
 
 #if defined(_WIN32) && defined(CT_GUIDE_DLL)

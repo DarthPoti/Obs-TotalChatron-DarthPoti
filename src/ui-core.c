@@ -88,6 +88,14 @@ static bool voice_at(int i, char *name, size_t n)
 	return tc_ui_voice_at ? tc_ui_voice_at(i, name, n) : false;
 }
 
+static void voice_test(void)
+{
+	struct tc_config c;
+	tc_config_get(&c);
+	if (tc_hub_voice_say)
+		tc_hub_voice_say(obs_module_text("Voz.Prueba"), c.voice_rate, c.voice_volume);
+}
+
 static bool data_path(const char *rel, char *out, size_t n)
 {
 	char *p = obs_module_file(rel);
@@ -129,6 +137,7 @@ static const struct tc_core_api api = {
 	.add_source_to_current_scene = add_source_to_current_scene,
 	.data_path = data_path,
 	.voice_at = voice_at,
+	.voice_test = voice_test,
 };
 
 const struct tc_core_api *tc_core_api_get(void)

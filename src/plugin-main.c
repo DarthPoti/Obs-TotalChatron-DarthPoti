@@ -43,9 +43,16 @@ static void *demo_thread(void *arg)
 	bfree(arg);
 	const char *emote = getenv("TOTALCHATRON_DEMO_EMOTE");
 	static const char *users[] = {"PixelPanda", "Clara Vega", "lucia.plays", "Toni_RS", "Grillo77", "LunaPixel", "mario.rush"};
-	static const char *texts[] = {"buenas tardes a todos", "jajajaja el salto ese EMO", "el enlace del Discord esta en la descripcion",
+	static const char *texts_es[] = {"buenas tardes a todos", "jajajaja el salto ese EMO", "el enlace del Discord esta en la descripcion",
 				      "esa estrategia es de manual, bien jugado EMO EMO", "saludos desde Valencia",
 				      "cuantas victorias llevamos hoy?", "EMO", "primera vez por aqui y me quedo, que buen directo"};
+	static const char *texts_en[] = {"good evening everyone", "lmao that jump EMO", "the Discord link is in the description",
+				      "textbook strategy, well played EMO EMO", "greetings from Valencia",
+				      "how many wins so far today?", "EMO", "first time here and I'm staying, great stream"};
+	/* textos de prueba en el idioma de OBS (capturas de la guia) */
+	const char *loc = obs_get_locale();
+	bool es = !loc || !strncmp(loc, "es", 2);
+	const char **texts = es ? texts_es : texts_en;
 	long n = 0;
 	while (!os_atomic_load_long(&demo_quit)) {
 		tc_msg_t m = {0};
@@ -63,7 +70,7 @@ static void *demo_thread(void *arg)
 		for (const char *p = t; *p;) {
 			if (!strncmp(p, "EMO", 3)) {
 				size_t s = txt.len;
-				dstr_cat(&txt, "rombo");
+				dstr_cat(&txt, es ? "rombo" : "Kappa");
 				if (emote)
 					tc_msg_add_emote(&m, s, 5, emote);
 				p += 3;
@@ -74,7 +81,7 @@ static void *demo_thread(void *arg)
 		}
 		m.text = txt.array;
 		if (m.kind == TC_EV_PAID)
-			m.amount_text = bstrdup("5,00 EUR");
+			m.amount_text = bstrdup(es ? "5,00 EUR" : "$5.00");
 		m.channel = "demo";
 		tc_hub_push(&m);
 		tc_msg_free(&m);
@@ -113,9 +120,9 @@ static void env_channels(void)
 				*sz++ = 0;
 				c.font_px = atoi(sz);
 			}
-			snprintf(c.background, sizeof(c.background), "%s", bgp);
+			snprintf(c.background, sizeof(c.background), "%.31s", bgp);
 		}
-		snprintf(c.style, sizeof(c.style), "%s", buf);
+		snprintf(c.style, sizeof(c.style), "%.31s", buf);
 		tc_config_set_temp(&c);
 	}
 	const char *env = getenv("TOTALCHATRON_CANALES");

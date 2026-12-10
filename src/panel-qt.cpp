@@ -1105,6 +1105,32 @@ private:
 		load_config();
 	}
 
+	/* Rellena el desplegable de voces sin perder la elegida */
+	void fill_voices()
+	{
+		char name[256];
+		int n = 0;
+		while (A->voice_at(n, name, sizeof(name)))
+			n++;
+		if (n == voice_name->count() - 1)
+			return;
+		bool was = loading;
+		loading = true;
+		while (voice_name->count() > 1)
+			voice_name->removeItem(1);
+		for (int i = 0; i < n && A->voice_at(i, name, sizeof(name)); i++)
+			voice_name->addItem(u8(name));
+		tc_config c;
+		A->get_config(&c);
+		int vi = c.voice[0] ? voice_name->findText(u8(c.voice)) : 0;
+		if (vi < 0 && c.voice[0]) { /* guardada pero ya no esta: se muestra igual */
+			voice_name->addItem(u8(c.voice));
+			vi = voice_name->count() - 1;
+		}
+		voice_name->setCurrentIndex(vi < 0 ? 0 : vi);
+		loading = was;
+	}
+
 	QWidget *build_voice()
 	{
 		auto *w = new QWidget();
@@ -1130,10 +1156,15 @@ private:
 		g->addWidget(new QLabel(T("Voz.Voz")), r, 0);
 		voice_name = new QComboBox();
 		voice_name->addItem(T("Voz.DelSistema"));
-		char name[256];
-		for (int i = 0; A->voice_at(i, name, sizeof(name)); i++)
-			voice_name->addItem(u8(name));
-		g->addWidget(voice_name, r++, 1);
+		fill_voices();
+		/* la lista la prepara la voz en segundo plano al abrir OBS */
+		QTimer::singleShot(3000, this, [this]() { fill_voices(); });
+		auto *vrow = new QHBoxLayout();
+		vrow->addWidget(voice_name, 1);
+		auto *test_btn = new QPushButton(T("Voz.Probar"));
+		connect(test_btn, &QPushButton::clicked, this, []() { A->voice_test(); });
+		vrow->addWidget(test_btn);
+		g->addLayout(vrow, r++, 1);
 		g->addWidget(new QLabel(T("Voz.Velocidad")), r, 0);
 		voice_rate = new QSlider(Qt::Horizontal);
 		voice_rate->setRange(-10, 10);
@@ -1199,7 +1230,7 @@ private:
 		hint->setObjectName("hint");
 		hint->setWordWrap(true);
 		row->addWidget(hint, 1);
-		auto *save_btn = new QPushButton(T("Plataformas.Guardar"));
+		auto *save_btn = new QPushButton(T("Filtros.Guardar"));
 		save_btn->setObjectName("primary");
 		row->addWidget(save_btn);
 		v->addLayout(row);
@@ -1379,7 +1410,11 @@ public:
 		voice_names->setChecked(c.voice_names);
 		{
 			int vi = c.voice[0] ? voice_name->findText(u8(c.voice)) : 0;
-			voice_name->setCurrentIndex(vi < 0 ? 0 : vi);
+			if (vi < 0) {
+				voice_name->addItem(u8(c.voice));
+				vi = voice_name->count() - 1;
+			}
+			voice_name->setCurrentIndex(vi);
 		}
 		f_cmd->setChecked(c.hide_commands);
 		f_bots->setChecked(c.hide_bots);
@@ -1423,19 +1458,22 @@ public:
 			uint32_t flags;
 			const char *user, *text, *amount, *label;
 		};
+		/* textos de muestra en el idioma de OBS */
+		QByteArray m1 = T("Muestra.1").toUtf8(), m2 = T("Muestra.2").toUtf8(), m3 = T("Muestra.3").toUtf8(),
+			   m4 = T("Muestra.4").toUtf8(), m5 = T("Muestra.5").toUtf8(), mc = T("Muestra.Cantidad").toUtf8();
 		const sample ss[] = {
-			{TC_TIKTOK, TC_EV_CHAT, 0, "mario.rush", "jajajaja el salto ese", nullptr, nullptr},
-			{TC_YOUTUBE, TC_EV_CHAT, TC_F_MOD, "Clara Vega", "el enlace del Discord esta en la descripcion", nullptr, nullptr},
-			{TC_TWITCH, TC_EV_CHAT, TC_F_SUB, "PixelPanda", "cuantas victorias llevamos hoy?", nullptr, nullptr},
-			{TC_KICK, TC_EV_NOTICE, 0, "Toni_RS", "primera vez por aqui y me quedo", nullptr, "Etiqueta.Aviso"},
-			{TC_TWITCH, TC_EV_PAID, 0, "LunaPixel", "buenas tardes a todos", "5,00 EUR", "Etiqueta.Apoyo"},
+			{TC_TIKTOK, TC_EV_CHAT, 0, "mario.rush", m1.constData(), nullptr, nullptr},
+			{TC_YOUTUBE, TC_EV_CHAT, TC_F_MOD, "Clara Vega", m2.constData(), nullptr, nullptr},
+			{TC_TWITCH, TC_EV_CHAT, TC_F_SUB, "PixelPanda", m3.constData(), nullptr, nullptr},
+			{TC_KICK, TC_EV_NOTICE, 0, "Toni_RS", m4.constData(), nullptr, "Etiqueta.Aviso"},
+			{TC_TWITCH, TC_EV_PAID, 0, "LunaPixel", m5.constData(), mc.constData(), "Etiqueta.Apoyo"},
 		};
 		const double scale = 0.85;
 		tc_raster_style rs = {};
 		QByteArray sid = QByteArray(c.style), bid = QByteArray(c.background);
 		rs.id = sid.constData();
 		rs.background = bid.constData();
-		rs.width = int(560 * scale);
+		rs.width = W - 24; /* la tarjeta nunca se sale de la vista previa */
 		rs.font_px = int(c.font_px * scale);
 		rs.pad_x = int(11 * c.font_px / 17 * scale);
 		rs.pad_y = int(7 * c.font_px / 17 * scale);

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # TotalChatron by DarthPoti - imagenes de la guia a partir de capturas reales
-# del panel en OBS (xvfb, env TOTALCHATRON_ABRIR_PANEL + TOTALCHATRON_PESTANA=0..4 -> tabN.png).
+# del panel en OBS (xvfb, env TOTALCHATRON_ABRIR_PANEL + TOTALCHATRON_PESTANA=0..4 -> tabN.png;
+# OBS en el idioma de la guia: Language= en global.ini).
 # Uso: python3 capturas.py <carpeta con capturas> <data/guia/xx>
 # Copyright (C) 2026 DarthPoti
 # SPDX-License-Identifier: GPL-3.0-or-later

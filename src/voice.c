@@ -35,6 +35,45 @@ static volatile long quit;
 static struct item queue[MAX_QUEUE];
 static int qn;
 
+/* Voces instaladas: las busca el hilo de la voz al arrancar (nunca el de la
+ * interfaz, para no frenar OBS) y el panel las lee de aqui. */
+#define MAX_VOICES 300
+static char *voices[MAX_VOICES];
+static int num_voices;
+
+static void voices_add(const char *name)
+{
+	pthread_mutex_lock(&mtx);
+	bool dup = false;
+	for (int i = 0; i < num_voices && !dup; i++)
+		dup = strcmp(voices[i], name) == 0;
+	if (!dup && num_voices < MAX_VOICES && *name)
+		voices[num_voices++] = bstrdup(name);
+	pthread_mutex_unlock(&mtx);
+}
+
+static bool voice_at(int i, char *out, size_t n)
+{
+	bool ok = false;
+	pthread_mutex_lock(&mtx);
+	if (i >= 0 && i < num_voices) {
+		snprintf(out, n, "%s", voices[i]);
+		ok = true;
+	}
+	pthread_mutex_unlock(&mtx);
+	return ok;
+}
+
+#ifndef _WIN32
+/* idioma de OBS ("es", "en"...): se ofrecen las voces que lo hablan
+ * (en Windows salen todas: suele haber pocas) */
+static void obs_lang(char out[8])
+{
+	const char *loc = obs_get_locale();
+	snprintf(out, 8, "%.2s", loc && *loc ? loc : "en");
+}
+#endif
+
 /* ------------------------------------------------------------ Windows: SAPI */
 #ifdef _WIN32
 #define COBJMACROS
@@ -145,34 +184,17 @@ static void engine_free(void)
 	CoUninitialize();
 }
 
-struct list_ctx {
-	int want, i;
-	char *out;
-	size_t n;
-	bool found;
-};
-
 static bool list_cb(ISpObjectToken *tok, const char *name, void *data)
 {
 	(void)tok;
-	struct list_ctx *c = data;
-	if (c->i++ == c->want) {
-		snprintf(c->out, c->n, "%s", name);
-		c->found = true;
-		return false;
-	}
+	(void)data;
+	voices_add(name);
 	return true;
 }
 
-static bool voice_at(int i, char *out, size_t n)
+static void find_voices(void)
 {
-	/* hilo de la interfaz: Qt suele tener COM iniciado; si no, se inicia aqui */
-	HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-	struct list_ctx c = {i, 0, out, n, false};
-	enum_voices(list_cb, &c);
-	if (SUCCEEDED(hr))
-		CoUninitialize();
-	return c.found;
+	enum_voices(list_cb, NULL);
 }
 
 /* ------------------------------------------------------------ macOS / Linux: programa del sistema */
@@ -219,8 +241,9 @@ static void engine_speak(const struct item *it)
 {
 	if (!tool)
 		return;
-	char rate[32], vol[32];
+	char rate[32], vol[32], code[64];
 	const char *argv[16];
+	(void)code;
 	int n = 0;
 	struct dstr text = {0};
 	argv[n++] = tool;
@@ -233,7 +256,7 @@ static void engine_speak(const struct item *it)
 		argv[n++] = "-v";
 		argv[n++] = it->voice;
 	}
-	/* volumen con orden incrustada; "--" para que el chat no meta opciones */
+	/* volumen con orden incrustada al principio del texto */
 	dstr_printf(&text, "[[volm %.2f]] %s", it->volume / 100.0, it->text);
 	(void)vol;
 #else
@@ -257,13 +280,22 @@ static void engine_speak(const struct item *it)
 		argv[n++] = "-a";
 		argv[n++] = vol;
 		if (it->voice[0]) {
-			argv[n++] = "-v";
-			argv[n++] = it->voice;
+			/* "Spanish (Spain) [es]" -> "es" */
+			const char *lb = strrchr(it->voice, '[');
+			if (lb) {
+				snprintf(code, sizeof(code), "%.*s", (int)strcspn(lb + 1, "]"), lb + 1);
+				argv[n++] = "-v";
+				argv[n++] = code;
+			}
 		}
 	}
 	dstr_copy(&text, it->text);
 #endif
+#ifndef __APPLE__
+	/* "--": el chat no puede colar opciones (getopt de GNU reordena) */
 	argv[n++] = "--";
+#endif
+	/* en macOS el texto empieza siempre por "[[volm": nunca parece una opcion */
 	argv[n++] = text.array ? text.array : "";
 	argv[n] = NULL;
 	pid_t pid;
@@ -281,35 +313,102 @@ static void engine_free(void)
 {
 }
 
-static bool voice_at(int i, char *out, size_t n)
+/* Lee la salida de una orden linea a linea (hilo de la voz) */
+static void read_lines(const char *cmd, void (*line_cb)(char *line, const char *lang), const char *lang)
 {
-#ifdef __APPLE__
-	/* "say -v ?" lista "Nombre   es_ES   # frase" */
-	static char *list[256];
-	static int count = -1;
-	if (count < 0) {
-		count = 0;
-		FILE *f = popen("say -v '?' 2>/dev/null", "r");
-		char line[512];
-		while (f && fgets(line, sizeof(line), f) && count < 256) {
-			char *hash = strstr(line, "  ");
-			if (!hash)
-				continue;
-			*hash = 0;
-			list[count++] = bstrdup(line);
-		}
-		if (f)
-			pclose(f);
+	FILE *f = popen(cmd, "r");
+	char line[512];
+	while (f && fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = 0;
+		line_cb(line, lang);
 	}
-	if (i < 0 || i >= count)
-		return false;
-	snprintf(out, n, "%s", list[i]);
-	return true;
+	if (f)
+		pclose(f);
+}
+
+static void rtrim(char *s, char *end)
+{
+	while (end > s && (end[-1] == ' ' || end[-1] == '\t'))
+		*--end = 0;
+}
+
+#ifdef __APPLE__
+/* "say -v ?": "Monica              es_ES    # Hola, me llamo Monica" */
+static void say_line(char *line, const char *lang)
+{
+	char *hash = strchr(line, '#');
+	if (!hash)
+		return;
+	*hash = 0;
+	rtrim(line, hash);
+	char *code = strrchr(line, ' ');
+	if (!code)
+		return;
+	*code++ = 0;
+	if (strncmp(code, lang, 2) != 0)
+		return;
+	rtrim(line, code - 1);
+	voices_add(line);
+}
 #else
-	(void)i;
-	(void)out;
-	(void)n;
-	return false; /* speech-dispatcher elige la voz del idioma */
+/* "spd-say -L": "NOMBRE (puede llevar espacios)   IDIOMA   VARIANTE" */
+static void spd_line(char *line, const char *lang)
+{
+	char *col[3] = {0};
+	char *end = line + strlen(line);
+	for (int k = 2; k >= 1; k--) { /* las dos ultimas columnas */
+		rtrim(line, end);
+		end = line + strlen(line);
+		char *sp = end;
+		while (sp > line && sp[-1] != ' ')
+			sp--;
+		col[k] = sp;
+		end = sp;
+	}
+	rtrim(line, end);
+	while (*line == ' ')
+		line++;
+	if (!col[1] || strncmp(col[1], lang, 2) != 0 || !*line || !strcmp(line, "NAME"))
+		return;
+	voices_add(line);
+}
+
+/* "espeak-ng --voices=es": "Pty Idioma Edad/Sexo Nombre Archivo ..."; se
+ * guarda "Spanish (Spain) [es]" y a espeak se le pasa lo de los corchetes */
+static void espeak_line(char *line, const char *lang)
+{
+	(void)lang;
+	char code[64], name[128], file[128];
+	int pty;
+	if (sscanf(line, "%d %63s %*s %127s %127s", &pty, code, name, file) != 4)
+		return;
+	if (!strncmp(file, "mb/", 3)) /* voces mbrola: casi nunca instaladas */
+		return;
+	for (char *c = name; *c; c++)
+		if (*c == '_')
+			*c = ' ';
+	char out[200];
+	snprintf(out, sizeof(out), "%s [%s]", name, code);
+	voices_add(out);
+}
+#endif
+
+static void find_voices(void)
+{
+	char lang[8];
+	obs_lang(lang);
+#ifdef __APPLE__
+	read_lines("say -v '?' 2>/dev/null", say_line, lang);
+#else
+	if (!tool)
+		return;
+	if (!strcmp(tool, "spd-say")) {
+		read_lines("spd-say -L 2>/dev/null", spd_line, lang);
+	} else {
+		char cmd[96];
+		snprintf(cmd, sizeof(cmd), "%s --voices=%s 2>/dev/null", tool, lang);
+		read_lines(cmd, espeak_line, lang);
+	}
 #endif
 }
 #endif
@@ -321,6 +420,7 @@ static void *voice_thread(void *arg)
 	(void)arg;
 	os_set_thread_name("totalchatron-voz");
 	engine_init();
+	find_voices();
 	while (!os_atomic_load_long(&quit)) {
 		struct item it = {0};
 		pthread_mutex_lock(&mtx);
@@ -390,5 +490,8 @@ void tc_voice_shutdown(void)
 	for (int i = 0; i < qn; i++)
 		bfree(queue[i].text);
 	qn = 0;
+	for (int i = 0; i < num_voices; i++)
+		bfree(voices[i]);
+	num_voices = 0;
 	os_event_destroy(wake);
 }
