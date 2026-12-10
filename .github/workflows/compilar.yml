@@ -1,0 +1,95 @@
+# TotalChatron by DarthPoti - compilacion en Windows, Mac y Linux
+# (de momento sin publicar versiones: solo deja los zips como artefactos)
+name: Compilar
+
+on:
+  push:
+    branches: [main, 'claude/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  OBS_TAG: 30.2.3
+  # Qt6 que usa OBS 30.2 (obs-deps): dibujo de los mensajes, panel y guia
+  QT_DEPS: 2024-05-08
+  ZLIB_VER: 1.3.1
+
+jobs:
+  ui-windows:
+    # parte Qt: MSVC, como el Qt de OBS para Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Qt6 de obs-deps
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/obsproject/obs-deps/releases/download/$env:QT_DEPS/windows-deps-qt6-$env:QT_DEPS-x64.zip" -OutFile qt6.zip
+          Expand-Archive qt6.zip -DestinationPath deps\qt6
+      - name: Compilar totalchatron-ui.dll
+        shell: cmd
+        run: |
+          set QT_DIR=%CD%\deps\qt6
+          call scripts\build-ui-windows.cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-windows
+          path: build/ui-windows/totalchatron-ui.dll
+
+  windows:
+    needs: [ui-windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Herramientas
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64 nsis zip
+      - name: Codigo de OBS (cabeceras) y zlib
+        run: |
+          git clone --depth 1 --branch "$OBS_TAG" https://github.com/obsproject/obs-studio.git deps/obs-studio
+          curl -fsSL "https://github.com/madler/zlib/releases/download/v$ZLIB_VER/zlib-$ZLIB_VER.tar.gz" | tar -xz -C deps
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-windows
+          path: deps/ui
+      - name: Compilar
+        run: OBS_LIBOBS=deps/obs-studio/libobs ZLIB_SRC=deps/zlib-$ZLIB_VER UI_DLL=deps/ui/totalchatron-ui.dll scripts/build-windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            build/windows/*.zip
+            build/windows/*-instalador.exe
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Herramientas
+        run: sudo apt-get update && sudo apt-get install -y libobs-dev libcurl4-openssl-dev zlib1g-dev qt6-base-dev pkg-config
+      - name: Compilar
+        run: scripts/build-linux.sh
+      - name: Prueba de conectores (compila)
+        run: tests/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: build/linux/*.tar.gz
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencias
+        run: |
+          git clone --depth 1 --branch "$OBS_TAG" https://github.com/obsproject/obs-studio.git deps/obs-studio
+          cd deps
+          curl -fsSL -o qt6.tar.xz "https://github.com/obsproject/obs-deps/releases/download/$QT_DEPS/macos-deps-qt6-$QT_DEPS-universal.tar.xz"
+          mkdir -p qt6 && tar -xf qt6.tar.xz -C qt6
+      - name: Compilar
+        run: OBS_SRC=deps/obs-studio QT_DIR=deps/qt6 scripts/build-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: build/macos/*.zip

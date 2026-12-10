@@ -8,7 +8,6 @@
 #include <obs-module.h>
 #include <util/bmem.h>
 #include <util/platform.h>
-#include <curl/curl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -16,6 +15,7 @@
 #include <util/threading.h>
 #include "chat.h"
 #include "chat-source.h"
+#include "qtbridge.h"
 #include "version.h"
 
 OBS_DECLARE_MODULE()
@@ -95,6 +95,7 @@ const char *obs_module_description(void)
 
 bool obs_module_load(void)
 {
+	tc_qt_init();
 	tc_chat_source_register();
 	const char *env = getenv("TOTALCHATRON_CANALES");
 	if (env && *env) {
