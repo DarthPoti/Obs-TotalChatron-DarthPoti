@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Kick no tiene WebSocket oficial para leer el chat sin servidor propio:
- * se usa el mismo canal publico (Pusher) que usa kick.com en el navegador.
- * No es oficial y puede cambiar: el usuario lo ve avisado en la interfaz. */
+ * se usa la misma conexion de invitado (Centrifugo) que abre kick.com en el
+ * navegador, solo lectura y sin cuenta. No es oficial y puede cambiar: el
+ * usuario lo ve avisado en la interfaz. */
 #include "conn-internal.h"
 #include "http.h"
 #include "version.h"
@@ -17,7 +18,9 @@
 #include <stdio.h>
 #include <ctype.h>
 
-#define KICK_PUSHER "wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0&flash=false"
+#define KICK_API "https://web.kick.com/api/v1/realtime"
+#define KICK_WS_DEFAULT "wss://realtime.us-east-1.platform.kick.com/connection/websocket"
+#define KICK_HEADERS "Content-Type: application/json\r\nAccept: application/json\r\nUser-Agent: " TC_BROWSER_UA
 
 /* "micanal#123456" permite dar el id del chat a mano si la consulta falla */
 static long long kick_chatroom_id(tc_conn_t *c, char *slug, size_t slen, char *err, size_t errlen)
@@ -122,6 +125,24 @@ static void handle_chat(tc_conn_t *c, obs_data_t *d)
 				obs_data_release(b);
 			}
 			obs_data_array_release(badges);
+			badges = obs_data_get_array(ident, "badges_v2");
+			nb = obs_data_array_count(badges);
+			for (size_t i = 0; i < nb; i++) {
+				obs_data_t *b = obs_data_array_item(badges, i);
+				const char *t = obs_data_get_string(b, "name");
+				if (!strcmp(t, "broadcaster"))
+					m.flags |= TC_F_OWNER;
+				else if (!strcmp(t, "moderator"))
+					m.flags |= TC_F_MOD;
+				else if (!strcmp(t, "vip") || !strcmp(t, "og"))
+					m.flags |= TC_F_VIP;
+				else if (!strncmp(t, "subscriber", 10) || !strcmp(t, "founder"))
+					m.flags |= TC_F_SUB;
+				else if (!strcmp(t, "verified"))
+					m.flags |= TC_F_VERIFIED;
+				obs_data_release(b);
+			}
+			obs_data_array_release(badges);
 			obs_data_release(ident);
 		}
 		obs_data_release(sender);
@@ -174,6 +195,72 @@ static void handle_event(tc_conn_t *c, const char *event, const char *data_json)
 	obs_data_release(d);
 }
 
+/* Pide a Kick la direccion del WebSocket y un permiso de invitado (caduca a los 45 min) */
+static bool kick_guest(char **url, char **token, char *err, size_t errlen)
+{
+	char body[128];
+	snprintf(body, sizeof(body), "{\"client_id\":\"totalchatron-%08x\"}", (unsigned)(os_gettime_ns() & 0xffffffff));
+	long status = 0;
+	char *resp = tc_http("POST", KICK_API "/auth/connection", KICK_HEADERS, body, &status);
+	obs_data_t *d = resp && status == 200 ? obs_data_create_from_json(resp) : NULL;
+	obs_data_t *data = d ? obs_data_get_obj(d, "data") : NULL;
+	const char *tok = data ? obs_data_get_string(data, "token") : "";
+	*token = *tok ? bstrdup(tok) : NULL;
+	obs_data_release(data);
+	obs_data_release(d);
+	bfree(resp);
+	if (!*token) {
+		snprintf(err, errlen, "Kick no dio permiso de invitado (HTTP %ld)", status);
+		return false;
+	}
+	/* Direccion del servidor (si falla, la conocida) */
+	snprintf(body, sizeof(body),
+		 "{\"client\":{\"id\":null,\"type\":\"web\"},\"capabilities\":{\"accepted_providers\":[{\"provider\":\"centrifugo\"}]}}");
+	resp = tc_http("POST", KICK_API "/connection", KICK_HEADERS, body, &status);
+	char *u = resp ? tc_extract_between(resp, "\"url\":\"", '"') : NULL;
+	bfree(resp);
+	*url = u && strncmp(u, "wss://", 6) == 0 ? u : (bfree(u), bstrdup(KICK_WS_DEFAULT));
+	return true;
+}
+
+static void kick_handle_frame(tc_conn_t *c, tc_ws_t *ws, long long room, const char *json, bool *connected)
+{
+	if (!strcmp(json, "{}")) { /* ping del servidor */
+		tc_ws_send_text(ws, "{}");
+		return;
+	}
+	obs_data_t *d = obs_data_create_from_json(json);
+	if (!d)
+		return;
+	obs_data_t *conn = obs_data_get_obj(d, "connect");
+	obs_data_t *push = obs_data_get_obj(d, "push");
+	obs_data_t *error = obs_data_get_obj(d, "error");
+	if (conn && !*connected) {
+		*connected = true;
+		struct dstr sub = {0};
+		dstr_printf(&sub, "{\"id\":2,\"subscribe\":{\"channel\":\"chatrooms.%lld.v2\"}}", room);
+		tc_ws_send_text(ws, sub.array);
+		dstr_printf(&sub, "{\"id\":3,\"subscribe\":{\"channel\":\"chatroom_%lld\"}}", room);
+		tc_ws_send_text(ws, sub.array);
+		dstr_free(&sub);
+	} else if (obs_data_get_int(d, "id") == 2 && obs_data_has_user_value(d, "subscribe")) {
+		tc_conn_status(c, TC_ST_CONNECTED, "Conectado");
+	} else if (error) {
+		tc_conn_status(c, TC_ST_ERROR, obs_data_get_string(error, "message"));
+	} else if (push) {
+		obs_data_t *pub = obs_data_get_obj(push, "pub");
+		obs_data_t *pd = pub ? obs_data_get_obj(pub, "data") : NULL;
+		if (pd)
+			handle_event(c, obs_data_get_string(pd, "event"), obs_data_get_string(pd, "data"));
+		obs_data_release(pd);
+		obs_data_release(pub);
+	}
+	obs_data_release(error);
+	obs_data_release(push);
+	obs_data_release(conn);
+	obs_data_release(d);
+}
+
 void tc_run_kick(tc_conn_t *c)
 {
 	char slug[128], err[256] = "";
@@ -190,8 +277,13 @@ void tc_run_kick(tc_conn_t *c)
 	}
 	while (!tc_conn_stopping(c)) {
 		tc_conn_status(c, TC_ST_CONNECTING, "Conectando");
-		tc_ws_t *ws = tc_ws_connect(KICK_PUSHER, err, sizeof(err));
+		char *url = NULL, *token = NULL;
+		tc_ws_t *ws = NULL;
+		if (kick_guest(&url, &token, err, sizeof(err)))
+			ws = tc_ws_connect(url, err, sizeof(err));
+		bfree(url);
 		if (!ws) {
+			bfree(token);
 			tc_conn_status(c, TC_ST_ERROR, err);
 			if (!tc_conn_sleep(c, backoff))
 				break;
@@ -199,48 +291,35 @@ void tc_run_kick(tc_conn_t *c)
 			continue;
 		}
 		tc_conn_set_ws(c, ws);
-		uint64_t last = os_gettime_ns();
+		struct dstr hello = {0};
+		dstr_printf(&hello, "{\"id\":1,\"connect\":{\"token\":\"%s\",\"name\":\"js\"}}", token);
+		tc_ws_send_text(ws, hello.array);
+		dstr_free(&hello);
+		bfree(token);
+		bool connected = false;
+		uint64_t start = os_gettime_ns(), last = start;
 		while (!tc_conn_stopping(c)) {
 			char *msg = NULL;
 			int r = tc_ws_recv(ws, &msg, NULL, 1000);
 			if (r < 0)
 				break;
 			uint64_t now = os_gettime_ns();
+			/* Sin noticias en 60 s (el servidor hace ping cada 25 s) o el permiso
+			 * de invitado va a caducar (45 min): conexion nueva */
 			if (r == 0) {
-				/* Pusher pide actividad: ping propio cada 60 s, corte a los 150 s */
-				if (now - last > 150000000000ULL)
+				if (now - last > 60000000000ULL || now - start > 2400000000000ULL)
 					break;
-				if (now - last > 60000000000ULL && (now - last) % 60000000000ULL < 1000000000ULL)
-					tc_ws_send_text(ws, "{\"event\":\"pusher:ping\",\"data\":{}}");
 				continue;
 			}
 			last = now;
-			obs_data_t *env = obs_data_create_from_json(msg);
-			const char *event = env ? obs_data_get_string(env, "event") : "";
-			if (!strcmp(event, "pusher:connection_established")) {
-				struct dstr sub = {0};
-				dstr_printf(&sub,
-					    "{\"event\":\"pusher:subscribe\",\"data\":{\"auth\":\"\",\"channel\":\"chatrooms.%lld.v2\"}}",
-					    room);
-				tc_ws_send_text(ws, sub.array);
-				dstr_printf(&sub,
-					    "{\"event\":\"pusher:subscribe\",\"data\":{\"auth\":\"\",\"channel\":\"chatroom_%lld\"}}",
-					    room);
-				tc_ws_send_text(ws, sub.array);
-				dstr_free(&sub);
-			} else if (!strcmp(event, "pusher_internal:subscription_succeeded")) {
-				backoff = 2000;
-				tc_conn_status(c, TC_ST_CONNECTED, "Conectado");
-			} else if (!strcmp(event, "pusher:ping")) {
-				tc_ws_send_text(ws, "{\"event\":\"pusher:pong\",\"data\":{}}");
-			} else if (!strcmp(event, "pusher:error")) {
-				tc_conn_status(c, TC_ST_ERROR, "Kick rechazo la conexion");
-			} else if (*event && strncmp(event, "pusher", 6) != 0) {
-				/* data viene como texto JSON dentro del JSON */
-				handle_event(c, event, obs_data_get_string(env, "data"));
-			}
-			obs_data_release(env);
+			backoff = 2000;
+			/* Centrifugo puede juntar varios JSON separados por saltos de linea */
+			char *save = NULL;
+			for (char *line = strtok_r(msg, "\n", &save); line; line = strtok_r(NULL, "\n", &save))
+				kick_handle_frame(c, ws, room, line, &connected);
 			bfree(msg);
+			if (now - start > 2400000000000ULL)
+				break;
 		}
 		tc_conn_set_ws(c, NULL);
 		tc_ws_close(ws);
