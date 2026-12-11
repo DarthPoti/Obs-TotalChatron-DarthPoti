@@ -8,7 +8,6 @@
  * animados (GIF) van encima como texturas propias de libobs que avanzan con
  * el tiempo. Estilo Tactico con fondo Placa. */
 #include <obs-module.h>
-#include <graphics/image-file.h>
 #include <graphics/vec4.h>
 #include <graphics/math-defs.h>
 #include <util/platform.h>
@@ -23,6 +22,7 @@
 #include "chat.h"
 #include "http.h"
 #include "chat-source.h"
+#include "emote-img.h"
 #include "qtbridge.h"
 #include "config.h"
 
@@ -102,7 +102,7 @@ struct card {
 
 struct emote_tex {
 	char *path;
-	gs_image_file_t img;
+	tc_img_t *img; /* NULL: no se pudo cargar (no se dibuja) */
 	bool ready;
 };
 
@@ -545,7 +545,7 @@ static void cs_destroy(void *data)
 	for (size_t i = 0; i < s->shown.num; i++)
 		card_free(s->shown.array[i]);
 	for (size_t i = 0; i < s->emotes.num; i++) {
-		gs_image_file_free(&s->emotes.array[i].img);
+		tc_img_free(s->emotes.array[i].img);
 		bfree(s->emotes.array[i].path);
 	}
 	obs_leave_graphics();
@@ -585,8 +585,8 @@ static void cs_tick(void *data, float seconds)
 	s->clock += seconds;
 	uint64_t ns = (uint64_t)(seconds * 1e9);
 	for (size_t i = 0; i < s->emotes.num; i++)
-		if (s->emotes.array[i].ready && s->emotes.array[i].img.is_animated_gif)
-			gs_image_file_tick(&s->emotes.array[i].img, ns);
+		if (s->emotes.array[i].ready)
+			tc_img_tick(s->emotes.array[i].img, ns);
 }
 
 static float clamp01(float t)
@@ -782,7 +782,7 @@ static void draw_card(struct tc_chat_source *s, struct card *c, float x, float y
 			continue;
 		if (e->x + e->w * 0.5f > (float)sw || e->y + e->h * 0.5f > (float)sh)
 			continue; /* aun sin destapar */
-		gs_image_file_t *im = &et->img;
+		const struct tc_img_head *im = tc_img_head(et->img);
 		/* respetar la proporcion del emote */
 		float ar = im->cx && im->cy ? (float)im->cx / (float)im->cy : 1.f;
 		float dw = ar >= 1 ? e->w : e->h * ar, dh = ar >= 1 ? e->w / ar : e->h;
@@ -837,9 +837,8 @@ static void cs_render(void *data, gs_effect_t *effect)
 				continue;
 			struct emote_tex *et = da_push_back_new(s->emotes);
 			et->path = bstrdup(path);
-			gs_image_file_init(&et->img, path);
-			gs_image_file_init_texture(&et->img);
-			et->ready = et->img.texture != NULL;
+			et->img = tc_img_load(path);
+			et->ready = et->img != NULL;
 		}
 		da_push_back(s->shown, &c);
 	}
@@ -876,8 +875,8 @@ static void cs_render(void *data, gs_effect_t *effect)
 	}
 
 	for (size_t i = 0; i < s->emotes.num; i++)
-		if (s->emotes.array[i].ready && s->emotes.array[i].img.is_animated_gif)
-			gs_image_file_update_texture(&s->emotes.array[i].img);
+		if (s->emotes.array[i].ready)
+			tc_img_update_texture(s->emotes.array[i].img);
 	if (getenv("TOTALCHATRON_DEBUG")) {
 		static uint64_t last;
 		if (os_gettime_ns() - last > 1000000000ULL) {
