@@ -16,6 +16,7 @@
 #include <util/dstr.h>
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 #include <stdlib.h>
 #include <time.h>
 
@@ -64,9 +65,13 @@ static const struct tc_style default_style = {
 	.card_w = 560, .margin = 0, .anim = AN_SLIDE, .ticker = false,
 };
 
-/* ajustes actuales de la fuente (los pone el panel) */
-static struct tc_style g_style;
-static bool g_style_set;
+/* ajustes de la pestana Estilos (los pone el panel); cada fuente les aplica
+ * los suyos (tamano de letra y disposicion, en sus propiedades de OBS) */
+static struct tc_config g_cfg;
+static bool g_cfg_set;
+
+enum { LAYOUT_STYLE = 0, LAYOUT_VERTICAL = 1, LAYOUT_HORIZONTAL = 2 };
+#define RECENT_MAX 40
 
 /* ------------------------------------------------------------ datos */
 
@@ -97,6 +102,7 @@ struct card {
 	float y;     /* posicion animada (-1 = aun sin colocar) */
 	float x;     /* Teletipo: posicion horizontal */
 	int chars;   /* letras del texto (tecleo de Terminal) */
+	bool instant; /* redibujada al cambiar el estilo: sin animacion de entrada */
 	bool gone;
 };
 
@@ -109,6 +115,11 @@ struct emote_tex {
 struct tc_chat_source {
 	obs_source_t *src;
 	struct tc_style st;
+	int font_over; /* 0 = la letra de la pestana Estilos */
+	int layout;    /* LAYOUT_* */
+	struct pending_msg *recent[RECENT_MAX]; /* ultimos mensajes, para redibujarlos */
+	int n_recent;
+	bool restyle; /* el estilo ha cambiado: redibujar lo que se ve */
 	pthread_mutex_t mtx; /* pending, ready, borrados */
 	os_event_t *wake;
 	struct pending_msg *head, *tail;
@@ -303,6 +314,65 @@ static struct card *raster(struct tc_chat_source *s, const struct pending_msg *m
 	return c;
 }
 
+/* Guarda el mensaje entre los ultimos (con el candado cogido) */
+static void remember(struct tc_chat_source *s, struct pending_msg *m)
+{
+	m->next = NULL;
+	if (s->n_recent == RECENT_MAX) {
+		pending_free(s->recent[0]);
+		memmove(s->recent, s->recent + 1, sizeof(s->recent[0]) * (RECENT_MAX - 1));
+		s->n_recent--;
+	}
+	s->recent[s->n_recent++] = m;
+}
+
+static void forget_recent(struct tc_chat_source *s, const char *id, const char *user_id)
+{
+	for (int i = 0; i < s->n_recent;) {
+		struct pending_msg *r = s->recent[i];
+		if ((id && !strcmp(r->id, id)) || (user_id && !strcmp(r->user_id, user_id))) {
+			pending_free(r);
+			memmove(s->recent + i, s->recent + i + 1, sizeof(s->recent[0]) * (size_t)(s->n_recent - i - 1));
+			s->n_recent--;
+		} else {
+			i++;
+		}
+	}
+}
+
+/* Estilo nuevo: se vuelven a dibujar los mensajes que se ven, sin animacion,
+ * y sustituyen a los de antes de golpe (asi se ve el cambio al momento) */
+static void redraw_recent(struct tc_chat_source *s)
+{
+	pthread_mutex_lock(&s->mtx);
+	const int keep = s->st.ticker ? 0 : s->st.max_msgs;
+	int from = s->n_recent > keep ? s->n_recent - keep : 0;
+	int n = s->n_recent - from;
+	struct pending_msg **list = n > 0 ? bmemdup(s->recent + from, sizeof(*list) * (size_t)n) : NULL;
+	pthread_mutex_unlock(&s->mtx);
+	/* los mensajes siguen siendo de s->recent: solo este hilo los libera */
+	DARRAY(struct card *) cards = {0};
+	for (int i = 0; i < n && !os_atomic_load_long(&s->quit); i++) {
+		struct card *c = raster(s, list[i]);
+		if (!c)
+			continue;
+		for (int k = 0; k < c->num_emotes; k++)
+			c->emotes[k].path = tc_emote_fetch(list[i]->em_url[k]);
+		c->instant = true;
+		da_push_back(cards, &c);
+	}
+	bfree(list);
+	pthread_mutex_lock(&s->mtx);
+	for (size_t i = 0; i < s->ready.num; i++)
+		card_free(s->ready.array[i]); /* aun sin textura */
+	s->ready.num = 0;
+	s->clear_all = true;
+	for (size_t i = 0; i < cards.num; i++)
+		da_push_back(s->ready, &cards.array[i]);
+	pthread_mutex_unlock(&s->mtx);
+	da_free(cards);
+}
+
 static void *worker_loop(void *arg)
 {
 	struct tc_chat_source *s = arg;
@@ -317,7 +387,22 @@ static void *worker_loop(void *arg)
 				s->tail = NULL;
 			s->n_pending--;
 		}
+		bool restyle = s->restyle;
+		s->restyle = false;
 		pthread_mutex_unlock(&s->mtx);
+		if (restyle) {
+			redraw_recent(s);
+			if (m) { /* se atiende en la siguiente vuelta */
+				pthread_mutex_lock(&s->mtx);
+				m->next = s->head;
+				s->head = m;
+				if (!s->tail)
+					s->tail = m;
+				s->n_pending++;
+				pthread_mutex_unlock(&s->mtx);
+			}
+			continue;
+		}
 		if (!m) {
 			os_event_timedwait(s->wake, 250);
 			continue;
@@ -335,8 +420,8 @@ static void *worker_loop(void *arg)
 		os_atomic_inc_long(&s->rendered);
 		for (int i = 0; i < c->num_emotes && !os_atomic_load_long(&s->quit); i++)
 			c->emotes[i].path = tc_emote_fetch(m->em_url[i]);
-		pending_free(m);
 		pthread_mutex_lock(&s->mtx);
+		remember(s, m);
 		da_push_back(s->ready, &c);
 		while (s->ready.num > 50) { /* chat desbocado: no acumular */
 			struct card *old = s->ready.array[0];
@@ -359,6 +444,10 @@ void tc_chat_source_push(tc_chat_source *s, const tc_msg_t *m)
 	pthread_mutex_lock(&s->mtx);
 	if (m->kind == TC_EV_DELETE_MSG || m->kind == TC_EV_DELETE_USER) {
 		if (m->target_id) {
+			if (m->kind == TC_EV_DELETE_MSG)
+				forget_recent(s, m->target_id, NULL);
+			else
+				forget_recent(s, NULL, m->target_id);
 			char *t = bstrdup(m->target_id);
 			if (m->kind == TC_EV_DELETE_MSG)
 				da_push_back(s->del_ids, &t);
@@ -377,6 +466,9 @@ void tc_chat_source_push(tc_chat_source *s, const tc_msg_t *m)
 		}
 		s->tail = NULL;
 		s->n_pending = 0;
+		for (int i = 0; i < s->n_recent; i++)
+			pending_free(s->recent[i]);
+		s->n_recent = 0;
 		pthread_mutex_unlock(&s->mtx);
 		return;
 	}
@@ -439,19 +531,18 @@ void tc_chat_sources_broadcast(const tc_msg_t *m)
 	pthread_mutex_unlock(&g_sources_mtx);
 }
 
-void tc_chat_sources_set_style(const struct tc_config *c)
+/* Estilo de una fuente: la pestana Estilos + lo propio de la fuente */
+static struct tc_style build_style(const struct tc_config *c, int font_over, int layout)
 {
 	struct tc_style st = default_style;
-	st.font_px = c->font_px;
+	const int k = font_over > 0 ? font_over : c->font_px; /* separaciones a escala (estan a 17 px) */
+	st.font_px = k;
 	st.max_msgs = c->max_msgs;
-	/* la separacion y los margenes crecen con la letra */
-	st.gap = st.gap * c->font_px / 17;
-	st.pad_x = st.pad_x * c->font_px / 17;
-	st.pad_y = st.pad_y * c->font_px / 17;
+	st.pad_x = st.pad_x * k / 17;
+	st.pad_y = st.pad_y * k / 17;
 	snprintf(st.style, sizeof(st.style), "%s", c->style);
 	snprintf(st.background, sizeof(st.background), "%s", c->background);
 	const char *id = st.style;
-	const int k = c->font_px; /* separaciones a escala (estan a 17 px) */
 	st.anim = !strcmp(id, "neon") ? AN_NEON
 		  : !strcmp(id, "capsulas") ? AN_POP
 		  : !strcmp(id, "rafaga") ? AN_FADE
@@ -469,29 +560,51 @@ void tc_chat_sources_set_style(const struct tc_config *c)
 		st.gap = 2 * k / 17;
 	else if (!strcmp(id, "visor"))
 		st.gap = 8 * k / 17;
-	if (!strcmp(id, "columna")) { /* lienzo vertical 1080x1920 */
+	st.fade_top = 48 * k / 17;
+	const bool teletipo = !strcmp(id, "teletipo");
+	bool horizontal = layout == LAYOUT_HORIZONTAL || (layout == LAYOUT_STYLE && teletipo);
+	if (horizontal) {
+		/* cinta de 1920 de ancho: los mensajes pasan de derecha a izquierda */
+		st.width = 1920;
+		st.height = teletipo ? 52 * k / 17 : 84 * k / 17;
+		st.ticker = true;
+		st.card_w = 4000; /* una sola linea */
+	} else if (!strcmp(id, "columna") || teletipo) { /* lienzo vertical 1080x1920 */
 		st.width = 1080;
 		st.height = 1920;
 		st.margin = 40;
 		st.gap = 12 * k / 17;
 		st.card_w = st.width - 2 * st.margin;
-	} else if (!strcmp(id, "teletipo")) { /* franja de 1920 x 52 */
-		st.width = 1920;
-		st.height = 52;
-		st.ticker = true;
-		st.card_w = 4000;
 	} else {
+		/* el ancho crece con la letra para que quepa lo mismo */
+		st.width = k > 17 ? 560 * k / 17 : 560;
+		st.height = k > 17 ? 900 * k / 17 : 900;
 		st.card_w = st.width;
 	}
+	return st;
+}
+
+/* Con g_sources_mtx cogido */
+static void apply_style(struct tc_chat_source *s)
+{
+	struct tc_style st = build_style(&g_cfg, s->font_over, s->layout);
+	pthread_mutex_lock(&s->mtx);
+	bool changed = memcmp(&st, &s->st, sizeof(st)) != 0;
+	s->st = st;
+	if (changed)
+		s->restyle = true;
+	pthread_mutex_unlock(&s->mtx);
+	if (changed)
+		os_event_signal(s->wake);
+}
+
+void tc_chat_sources_set_style(const struct tc_config *c)
+{
 	pthread_mutex_lock(&g_sources_mtx);
-	g_style = st;
-	g_style_set = true;
-	for (size_t i = 0; i < g_sources.num; i++) {
-		struct tc_chat_source *s = g_sources.array[i];
-		pthread_mutex_lock(&s->mtx);
-		s->st = st;
-		pthread_mutex_unlock(&s->mtx);
-	}
+	g_cfg = *c;
+	g_cfg_set = true;
+	for (size_t i = 0; i < g_sources.num; i++)
+		apply_style(g_sources.array[i]);
 	pthread_mutex_unlock(&g_sources_mtx);
 }
 
@@ -506,13 +619,24 @@ static const char *cs_name(void *unused)
 	return "TotalChatron · Chat";
 }
 
+static void read_settings(struct tc_chat_source *s, obs_data_t *settings)
+{
+	int f = (int)obs_data_get_int(settings, "tamano");
+	s->font_over = f <= 0 ? 0 : f < 10 ? 10 : f > 96 ? 96 : f;
+	int l = (int)obs_data_get_int(settings, "disposicion");
+	s->layout = l < 0 || l > 2 ? LAYOUT_STYLE : l;
+}
+
 static void *cs_create(obs_data_t *settings, obs_source_t *src)
 {
-	UNUSED_PARAMETER(settings);
 	struct tc_chat_source *s = bzalloc(sizeof(*s));
 	s->src = src;
+	read_settings(s, settings);
 	pthread_mutex_lock(&g_sources_mtx);
-	s->st = g_style_set ? g_style : default_style;
+	if (g_cfg_set)
+		s->st = build_style(&g_cfg, s->font_over, s->layout);
+	else
+		s->st = default_style;
 	pthread_mutex_unlock(&g_sources_mtx);
 	pthread_mutex_init(&s->mtx, NULL);
 	os_event_init(&s->wake, OS_EVENT_TYPE_AUTO);
@@ -521,6 +645,38 @@ static void *cs_create(obs_data_t *settings, obs_source_t *src)
 	da_push_back(g_sources, &s);
 	pthread_mutex_unlock(&g_sources_mtx);
 	return s;
+}
+
+static void cs_update(void *data, obs_data_t *settings)
+{
+	struct tc_chat_source *s = data;
+	pthread_mutex_lock(&g_sources_mtx);
+	read_settings(s, settings);
+	if (g_cfg_set)
+		apply_style(s);
+	pthread_mutex_unlock(&g_sources_mtx);
+}
+
+static void cs_defaults(obs_data_t *settings)
+{
+	obs_data_set_default_int(settings, "tamano", 0);
+	obs_data_set_default_int(settings, "disposicion", LAYOUT_STYLE);
+}
+
+static obs_properties_t *cs_properties(void *data)
+{
+	UNUSED_PARAMETER(data);
+	obs_properties_t *props = obs_properties_create();
+	obs_property_t *p = obs_properties_add_int_slider(props, "tamano", obs_module_text("Fuente.Tamano"), 0, 96, 1);
+	obs_property_int_set_suffix(p, " px");
+	obs_property_set_long_description(p, obs_module_text("Fuente.TamanoAyuda"));
+	p = obs_properties_add_list(props, "disposicion", obs_module_text("Fuente.Disposicion"), OBS_COMBO_TYPE_LIST,
+				    OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(p, obs_module_text("Fuente.DispEstilo"), LAYOUT_STYLE);
+	obs_property_list_add_int(p, obs_module_text("Fuente.DispVertical"), LAYOUT_VERTICAL);
+	obs_property_list_add_int(p, obs_module_text("Fuente.DispHorizontal"), LAYOUT_HORIZONTAL);
+	obs_properties_add_text(props, "ayuda", obs_module_text("Fuente.PropAyuda"), OBS_TEXT_INFO);
+	return props;
 }
 
 static void cs_destroy(void *data)
@@ -552,6 +708,8 @@ static void cs_destroy(void *data)
 	da_free(s->ready);
 	da_free(s->shown);
 	da_free(s->emotes);
+	for (int i = 0; i < s->n_recent; i++)
+		pending_free(s->recent[i]);
 	strv_free(s->del_ids.array, s->del_ids.num);
 	strv_free(s->del_users.array, s->del_users.num);
 	da_free(s->del_ids);
@@ -822,6 +980,9 @@ static void cs_render(void *data, gs_effect_t *effect)
 	s->clear_all = false;
 	pthread_mutex_unlock(&s->mtx);
 
+	if (clear) /* antes de poner las nuevas (al cambiar el estilo llegan juntas) */
+		for (size_t i = 0; i < s->shown.num; i++)
+			s->shown.array[i]->gone = true;
 	for (size_t i = 0; i < fresh.num; i++) {
 		struct card *c = fresh.array[i];
 		const uint8_t *planes[1] = {c->rgba};
@@ -845,8 +1006,6 @@ static void cs_render(void *data, gs_effect_t *effect)
 	da_free(fresh);
 	for (size_t i = 0; i < s->shown.num; i++) {
 		struct card *c = s->shown.array[i];
-		if (clear)
-			c->gone = true;
 		for (size_t k = 0; k < dids.num; k++)
 			if (!strcmp(c->id, dids.array[k]))
 				c->gone = true;
@@ -887,11 +1046,17 @@ static void cs_render(void *data, gs_effect_t *effect)
 
 	/* 3a. Teletipo: franja abajo y mensajes que pasan de derecha a izquierda */
 	if (st->ticker) {
-		const float band = 48.f * st->font_px / 17.f, H = (float)st->height, W = (float)st->width;
-		draw_rect(0, H - band, W, band, 0xD10A0D12, 1);
-		draw_rect(0, H - band - 2, W * 0.5f, 2, 0xFFCF4655, 1);
-		draw_rect(W * 0.5f, H - band - 2, W * 0.5f, 2, 0xFF3E8FD6, 1);
-		const float speed = 90.f * st->font_px / 17.f, sep = 29.f * st->font_px / 17.f;
+		/* Teletipo trae su franja; con otro estilo, cada mensaje con su fondo */
+		const bool band_on = !strcmp(st->style, "teletipo");
+		const float H = (float)st->height, W = (float)st->width;
+		const float band = band_on ? 48.f * st->font_px / 17.f : H;
+		if (band_on) {
+			draw_rect(0, H - band, W, band, 0xD10A0D12, 1);
+			draw_rect(0, H - band - 2, W * 0.5f, 2, 0xFFCF4655, 1);
+			draw_rect(W * 0.5f, H - band - 2, W * 0.5f, 2, 0xFF3E8FD6, 1);
+		}
+		float speed = 90.f * st->font_px / 17.f;
+		const float sep = (band_on ? 29.f : 22.f) * st->font_px / 17.f;
 		float tail = 0; /* donde acaba el ultimo mensaje */
 		for (size_t i = 0; i < s->shown.num; i++) {
 			struct card *c = s->shown.array[i];
@@ -899,8 +1064,12 @@ static void cs_render(void *data, gs_effect_t *effect)
 				c->x = tail > W ? tail : W;
 				c->born = s->clock;
 			}
-			tail = c->x + (float)c->w + sep;
+			float sc = (float)c->h > band - 4 ? (band - 4) / (float)c->h : 1.f;
+			tail = c->x + (float)c->w * sc + sep;
 		}
+		/* chat rapido: la cinta acelera para no quedarse atrasada (hasta x4) */
+		if (tail > W * 1.5f)
+			speed *= 1.f + fminf(3.f, (tail - W * 1.5f) / W);
 		const float dt = s->shown.num ? 1.f / 60.f : 0; /* se mueve con el reloj */
 		float step = s->ticker_clock <= 0 ? dt : (float)(s->clock - s->ticker_clock);
 		if (step < 0 || step > 0.25f)
@@ -909,14 +1078,21 @@ static void cs_render(void *data, gs_effect_t *effect)
 		for (size_t i = 0; i < s->shown.num;) {
 			struct card *c = s->shown.array[i];
 			c->x -= speed * step;
-			if (c->x + (float)c->w < 0) {
+			if (c->x + (float)c->w + sep < 0) {
 				card_free(c);
 				da_erase(s->shown, i);
 				continue;
 			}
 			struct pose p = {0, 0, 1, 1, 1, 1, 0, -1, -1, -1};
-			float y = H - band + (band - (float)c->h) / 2;
+			/* si un estilo hace la tarjeta mas alta que la cinta, se encoge */
+			if ((float)c->h > band - 4)
+				p.scale = (band - 4) / (float)c->h;
+			float y = H - band + (band - (float)c->h * p.scale) / 2 - (float)c->h * (1 - p.scale);
 			draw_card(s, c, c->x, y, &p, 1);
+			if (!band_on) {
+				i++;
+				continue;
+			}
 			/* rombo rojo/azul entre mensajes */
 			float rx = c->x + (float)c->w + sep / 2, ry = H - band / 2, d = 6.5f * st->font_px / 17.f;
 			gs_matrix_push();
@@ -941,8 +1117,8 @@ static void cs_render(void *data, gs_effect_t *effect)
 		else
 			c->y += (target - c->y) * 0.25f;
 		bottom = target - (float)st->gap;
-		if (c->born < 0)
-			c->born = s->clock;
+		if (c->born < 0) /* redibujada por cambio de estilo: ya entrada */
+			c->born = c->instant ? s->clock - 60 : s->clock;
 		struct pose p = pose_for(st, c, s->clock - c->born);
 		float fade = 1;
 		const float top = (float)(st->margin + st->fade_top);
@@ -977,6 +1153,9 @@ void tc_chat_source_register(void)
 	si.get_height = cs_height;
 	si.video_tick = cs_tick;
 	si.video_render = cs_render;
+	si.update = cs_update;
+	si.get_defaults = cs_defaults;
+	si.get_properties = cs_properties;
 	si.icon_type = OBS_ICON_TYPE_TEXT;
 	obs_register_source(&si);
 }

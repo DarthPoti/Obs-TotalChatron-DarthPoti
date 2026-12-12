@@ -7,6 +7,7 @@
 #include <util/platform.h>
 #include <QGuiApplication>
 #include <dlfcn.h>
+#include "../src/config.h"
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -128,7 +129,18 @@ int main(int argc, char **argv)
 	void *so = dlopen(argv[1], RTLD_NOW | RTLD_NOLOAD);
 	auto get_stats = (void (*)(void *, long *, double *))(so ? dlsym(so, "tc_chat_source_stats") : nullptr);
 	auto from_obs = (void *(*)(obs_source_t *))(so ? dlsym(so, "tc_chat_source_from_obs") : nullptr);
-	src = obs_source_create("totalchatron_chat", "TotalChatron · Chat", nullptr, nullptr);
+	/* TC_RESTILO="estilo:fondo": a mitad de prueba cambia el estilo (se redibuja lo que se ve) */
+	auto cfg_get = (void (*)(struct tc_config *))(so ? dlsym(so, "tc_config_get") : nullptr);
+	auto set_style = (void (*)(const struct tc_config *))(so ? dlsym(so, "tc_chat_sources_set_style") : nullptr);
+	bool restyled = false;
+	/* TC_TAMANO / TC_DISPOSICION: propiedades de la fuente (0 estilo, 1 vertical, 2 horizontal) */
+	obs_data_t *props = obs_data_create();
+	if (getenv("TC_TAMANO"))
+		obs_data_set_int(props, "tamano", atoi(getenv("TC_TAMANO")));
+	if (getenv("TC_DISPOSICION"))
+		obs_data_set_int(props, "disposicion", atoi(getenv("TC_DISPOSICION")));
+	src = obs_source_create("totalchatron_chat", "TotalChatron · Chat", props, nullptr);
+	obs_data_release(props);
 	printf("fuente: %s (%ux%u)\n", src ? obs_source_get_name(src) : "NULA", obs_source_get_width(src),
 	       obs_source_get_height(src));
 	obs_set_output_source(0, src);
@@ -152,6 +164,21 @@ int main(int argc, char **argv)
 		if (i > 0 && i % shot_every == 0 && shots < 4) {
 			snprintf(path, sizeof(path), "%s/captura-%d.ppm", argv[3], ++shots);
 			shot = path;
+		}
+		if (!restyled && getenv("TC_RESTILO") && cfg_get && set_style && (os_gettime_ns() - start) / 1e9 > secs / 2.0) {
+			restyled = true;
+			struct tc_config c;
+			cfg_get(&c);
+			char buf[64];
+			snprintf(buf, sizeof(buf), "%s", getenv("TC_RESTILO"));
+			char *bg = strchr(buf, ':');
+			if (bg) {
+				*bg++ = 0;
+				snprintf(c.background, sizeof(c.background), "%s", bg);
+			}
+			snprintf(c.style, sizeof(c.style), "%s", buf);
+			set_style(&c);
+			printf("estilo cambiado a %s\n", getenv("TC_RESTILO"));
 		}
 		double ms = frame(shot);
 		if (!shot)

@@ -38,6 +38,9 @@ struct tc_config {
 	int voice_volume; /* 0-100 */
 	bool voice_names; /* decir "fulano dice" */
 	char voice[128];  /* nombre de la voz; vacio = la del sistema */
+	/* panel (solo la ventana de OBS, no la escena) */
+	int panel_px; /* letra de la lista del chat, 10-40 */
+	int live_px;  /* letra de la pestana En directo, 12-72 */
 	/* filtros */
 	bool hide_commands; /* mensajes que empiezan por ! */
 	bool hide_bots;     /* Nightbot, StreamElements, Moobot... */

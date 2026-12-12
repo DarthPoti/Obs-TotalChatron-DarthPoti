@@ -33,6 +33,9 @@
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QShortcut>
+#include <QKeySequence>
+#include <QWheelEvent>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStyledItemDelegate>
@@ -107,10 +110,11 @@ const char *kSheet =
 	"QScrollBar::handle:vertical{background:#263041;border-radius:5px;min-height:30px;}"
 	"QScrollBar::add-line,QScrollBar::sub-line{height:0;}";
 
-QString chip_html(int p)
+QString chip_html(int p, int px = 14)
 {
-	return QString("<span style=\"background:%1;color:#fff;font-weight:bold;font-size:10px;\">&nbsp;%2&nbsp;</span>")
-		.arg(kNetColor[p], kNetChip[p]);
+	return QString("<span style=\"background:%1;color:#fff;font-weight:bold;font-size:%3px;\">&nbsp;%2&nbsp;</span>")
+		.arg(kNetColor[p], kNetChip[p])
+		.arg(std::max(9, px * 10 / 14));
 }
 
 QString status_color(int st, bool enabled)
@@ -130,11 +134,24 @@ QString status_color(int st, bool enabled)
 
 /* ------------------------------------------------------------ almacen de mensajes */
 
+/* Listas que pintan mensajes: cada una guarda su propio maquetado (ancho y
+ * tamano de letra distintos) */
+enum { SLOT_CHAT, SLOT_EVENTS, SLOT_DOCK, SLOT_LIVE, NUM_SLOTS };
+
 struct Msg {
 	tc_ui_msg m;
-	std::shared_ptr<QTextDocument> doc; /* maquetado para el ancho doc_w */
-	int doc_w = -1;
+	std::shared_ptr<QTextDocument> doc[NUM_SLOTS]; /* maquetado para doc_w y doc_px */
+	int doc_w[NUM_SLOTS] = {-1, -1, -1, -1};
+	int doc_px[NUM_SLOTS] = {0, 0, 0, 0};
+	void dirty()
+	{
+		for (int i = 0; i < NUM_SLOTS; i++)
+			doc_w[i] = -1;
+	}
 };
+
+/* Tamano de letra de las listas (Ajustes del panel; A- / A+ o Ctrl + rueda) */
+int g_panel_px = 14, g_live_px = 24;
 
 /* Un solo almacen para la ventana y el panel acoplable. Pide al nucleo los
  * mensajes nuevos cada 150 ms. Nunca se destruye (vive lo que OBS). */
@@ -183,6 +200,7 @@ public:
 	Listeners<int> on_new;
 	Listeners<> on_status;
 	Listeners<> on_emote;
+	Listeners<> on_font;
 
 	void emote_wanted(const std::string &url)
 	{
@@ -211,6 +229,10 @@ private:
 	int status_tick = 0;
 	Store()
 	{
+		tc_config c;
+		A->get_config(&c);
+		g_panel_px = c.panel_px;
+		g_live_px = c.live_px;
 		connect(&timer, &QTimer::timeout, this, [this]() { poll(); });
 		timer.start(150);
 		poll();
@@ -310,7 +332,7 @@ public:
 	void relayout()
 	{
 		for (auto &r : rows)
-			r->doc_w = -1;
+			r->dirty();
 		if (!rows.empty())
 			emit dataChanged(index(0), index((int)rows.size() - 1));
 	}
@@ -331,7 +353,7 @@ QString esc(const QString &s)
 }
 
 /* HTML de un mensaje para la lista (hora, chip, insignias, nombre, texto) */
-QString msg_html(const tc_ui_msg &m, bool compact)
+QString msg_html(const tc_ui_msg &m, int px)
 {
 	QString name_col = kNetColor[m.platform];
 	if (m.platform == TC_TWITCH && m.color[0]) {
@@ -353,11 +375,12 @@ QString msg_html(const tc_ui_msg &m, bool compact)
 			      : m.kind == TC_EV_PAID ? T(m.platform == TC_TIKTOK ? "Etiqueta.Regalo" : "Etiqueta.Apoyo")
 						     : T("Etiqueta.Aviso");
 		QString col = m.kind == TC_EV_PAID || (m.flags & TC_F_HIGHLIGHT) ? "#e9b949" : "#3e8fd6";
-		h += QString("<span style=\"color:%1;font-size:10px;font-weight:bold;\">%2%3</span><br>")
-			     .arg(col, esc(lab.toUpper()), m.amount[0] ? " · " + esc(u8(m.amount)) : QString());
+		h += QString("<span style=\"color:%1;font-size:%4px;font-weight:bold;\">%2%3</span><br>")
+			     .arg(col, esc(lab.toUpper()), m.amount[0] ? " · " + esc(u8(m.amount)) : QString())
+			     .arg(std::max(9, px * 10 / 14));
 	}
 	QString time = QDateTime::fromMSecsSinceEpoch(m.time_ms).toString("HH:mm");
-	h += QString("<span style=\"color:#7d8896;\">%1</span>&nbsp;%2&nbsp;").arg(time, chip_html(m.platform));
+	h += QString("<span style=\"color:#7d8896;\">%1</span>&nbsp;%2&nbsp;").arg(time, chip_html(m.platform, px));
 	if (m.flags & TC_F_OWNER)
 		h += "<span style=\"color:#cf4655;\">&#x265B;</span>&nbsp;";
 	else if (m.flags & TC_F_MOD)
@@ -370,7 +393,7 @@ QString msg_html(const tc_ui_msg &m, bool compact)
 	QByteArray text(m.text);
 	int pos = 0;
 	auto *st = Store::get();
-	const int em = compact ? 20 : 22;
+	const int em = px * 11 / 7; /* emotes a escala de la letra (22 px con 14) */
 	for (int i = 0; i <= m.num_emotes; i++) {
 		int s = i < m.num_emotes ? m.emotes[i].start : text.size();
 		if (s > pos && s <= text.size())
@@ -398,15 +421,20 @@ class ChatDelegate : public QStyledItemDelegate {
 public:
 	ChatModel *model;
 	bool compact;
-	ChatDelegate(ChatModel *m, bool c, QObject *parent) : QStyledItemDelegate(parent), model(m), compact(c) {}
+	int slot;
+	int px = 14;
+	ChatDelegate(ChatModel *m, bool c, int sl, QObject *parent)
+		: QStyledItemDelegate(parent), model(m), compact(c), slot(sl)
+	{
+	}
 
 	QTextDocument *doc_for(Msg *m, int w) const
 	{
-		if (m->doc && m->doc_w == w)
-			return m->doc.get();
+		if (m->doc[slot] && m->doc_w[slot] == w && m->doc_px[slot] == px)
+			return m->doc[slot].get();
 		auto d = std::make_shared<QTextDocument>();
 		QFont f = QApplication::font();
-		f.setPixelSize(compact ? 13 : 14);
+		f.setPixelSize(px);
 		d->setDefaultFont(f);
 		d->setDocumentMargin(0);
 		d->setDefaultStyleSheet("body{color:#e6ebf0;}");
@@ -417,10 +445,11 @@ public:
 				d->addResource(QTextDocument::ImageResource,
 					       QUrl("em:" + QString::fromStdString(m->m.emotes[i].url)), it->second);
 		}
-		d->setHtml("<body>" + msg_html(m->m, compact) + "</body>");
+		d->setHtml("<body>" + msg_html(m->m, px) + "</body>");
 		d->setTextWidth(w);
-		m->doc = d;
-		m->doc_w = w;
+		m->doc[slot] = d;
+		m->doc_w[slot] = w;
+		m->doc_px[slot] = px;
 		return d.get();
 	}
 	int text_w(const QStyleOptionViewItem &opt) const { return std::max(80, opt.rect.width() - 24); }
@@ -430,7 +459,8 @@ public:
 		if (!m)
 			return QSize(0, 0);
 		QTextDocument *d = doc_for(m, text_w(opt));
-		return QSize(opt.rect.width(), int(d->size().height()) + (compact ? 8 : 12));
+		const int pad = compact ? 8 : std::max(12, px * 12 / 14);
+		return QSize(opt.rect.width(), int(d->size().height()) + pad);
 	}
 	void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx) const override
 	{
@@ -449,7 +479,7 @@ public:
 		p->setPen(QColor("#1d2530"));
 		p->drawLine(r.bottomLeft(), r.bottomRight());
 		QTextDocument *d = doc_for(m, text_w(opt));
-		p->translate(r.left() + 12, r.top() + (compact ? 4 : 6));
+		p->translate(r.left() + 12, r.top() + (compact ? 4 : std::max(6, px * 6 / 14)));
 		if (m->m.hidden || m->m.filtered)
 			p->setOpacity(0.38);
 		d->drawContents(p);
@@ -463,9 +493,12 @@ public:
 	ChatDelegate *delegate;
 	bool follow = true;
 	std::function<void()> on_follow_changed;
-	ChatList(bool compact, QWidget *parent) : QListView(parent)
+	int slot;
+	ChatList(int sl, bool compact, QWidget *parent) : QListView(parent), slot(sl)
 	{
-		delegate = new ChatDelegate(&model, compact, this);
+		delegate = new ChatDelegate(&model, compact, sl, this);
+		delegate->px = font_px();
+		Store::get()->on_font.add(this, [this]() { set_px(font_px()); });
 		setModel(&model);
 		setItemDelegate(delegate);
 		setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
@@ -496,6 +529,20 @@ public:
 		});
 		QTimer::singleShot(0, this, [this]() { scrollToBottom(); });
 	}
+	int font_px() const
+	{
+		return slot == SLOT_LIVE ? g_live_px : slot == SLOT_DOCK ? std::max(10, g_panel_px - 1) : g_panel_px;
+	}
+	void set_px(int px)
+	{
+		if (px == delegate->px)
+			return;
+		delegate->px = px;
+		model.relayout();
+		doItemsLayout();
+		if (follow)
+			scrollToBottom();
+	}
 	void refilter()
 	{
 		model.rebuild();
@@ -508,7 +555,21 @@ public:
 		return model.at(idx);
 	}
 
+	/* Ctrl + rueda: letra mas grande o mas pequena */
+	std::function<void(int delta)> on_zoom;
+
 protected:
+	void wheelEvent(QWheelEvent *e) override
+	{
+		if ((e->modifiers() & Qt::ControlModifier) && on_zoom) {
+			int d = e->angleDelta().y();
+			if (d)
+				on_zoom(d > 0 ? 1 : -1);
+			e->accept();
+			return;
+		}
+		QListView::wheelEvent(e);
+	}
 	void resizeEvent(QResizeEvent *e) override
 	{
 		QListView::resizeEvent(e);
@@ -519,6 +580,43 @@ protected:
 };
 
 bool Store::stopped = false;
+
+/* A- / A+ / Ctrl + rueda: cambia la letra de las listas y la guarda */
+void change_font(bool live, int delta)
+{
+	int &px = live ? g_live_px : g_panel_px;
+	int nx = std::clamp(px + delta * (live ? 2 : 1), live ? 12 : 10, live ? 72 : 40);
+	if (nx == px)
+		return;
+	px = nx;
+	tc_config c;
+	A->get_config(&c);
+	c.panel_px = g_panel_px;
+	c.live_px = g_live_px;
+	A->set_config(&c);
+	Store::get()->on_font();
+}
+
+/* Botones A- y A+ para una lista */
+QWidget *font_buttons(bool live)
+{
+	auto *w = new QWidget();
+	auto *h = new QHBoxLayout(w);
+	h->setContentsMargins(0, 0, 0, 0);
+	h->setSpacing(4);
+	auto *minus = new QPushButton("A−");
+	auto *plus = new QPushButton("A+");
+	for (auto *b : {minus, plus}) {
+		b->setObjectName("chip");
+		b->setFixedWidth(38);
+		b->setToolTip(T("Panel.LetraAyuda"));
+	}
+	h->addWidget(minus);
+	h->addWidget(plus);
+	QObject::connect(minus, &QPushButton::clicked, w, [live]() { change_font(live, -1); });
+	QObject::connect(plus, &QPushButton::clicked, w, [live]() { change_font(live, +1); });
+	return w;
+}
 
 /* ------------------------------------------------------------ piezas comunes */
 
@@ -623,6 +721,7 @@ public:
 
 		tabs = new QTabWidget();
 		tabs->addTab(build_chat(), T("Pestana.Chat"));
+		tabs->addTab(build_live(), T("Pestana.Directo"));
 		tabs->addTab(build_styles(), T("Pestana.Estilos"));
 		tabs->addTab(build_platforms(), T("Pestana.Plataformas"));
 		tabs->addTab(build_voice(), T("Pestana.Voz"));
@@ -684,6 +783,7 @@ public:
 
 private:
 	QTabWidget *tabs;
+	ChatList *live_list = nullptr;
 	QHBoxLayout *status_box;
 	QPushButton *voice_btn, *pause_btn;
 	FilterBar *filters;
@@ -743,8 +843,10 @@ private:
 		search->setClearButtonEnabled(true);
 		search->setFixedWidth(220);
 		top->addWidget(search);
+		top->addWidget(font_buttons(false));
 		mv->addLayout(top);
-		list = new ChatList(false, nullptr);
+		list = new ChatList(SLOT_CHAT, false, nullptr);
+		list->on_zoom = [](int d) { change_font(false, d); };
 		mv->addWidget(list, 1);
 		auto *bottom = new QHBoxLayout();
 		auto *test = new QPushButton(T("Panel.Probar"));
@@ -882,7 +984,7 @@ private:
 				for (auto &x : Store::get()->msgs)
 					if (u8(x->m.user) == user && x->m.platform == m->m.platform) {
 						x->m.hidden = true;
-						x->doc_w = -1;
+						x->dirty();
 					}
 				list->viewport()->update();
 				load_config();
@@ -1256,6 +1358,57 @@ private:
 		return w;
 	}
 
+	/* En directo: solo el chat, a lo ancho y con letra grande, para leerlo de
+	 * un vistazo con la ventana maximizada o a pantalla completa */
+	QWidget *build_live()
+	{
+		auto *w = new QWidget();
+		auto *v = new QVBoxLayout(w);
+		v->setContentsMargins(12, 10, 12, 10);
+		auto *top = new QHBoxLayout();
+		auto *filters = new FilterBar(false);
+		top->addWidget(filters, 1);
+		top->addWidget(font_buttons(true));
+		auto *full = new QPushButton(T("Panel.PantallaCompleta"));
+		full->setToolTip(T("Panel.PantallaCompletaAyuda"));
+		top->addWidget(full);
+		v->addLayout(top);
+		live_list = new ChatList(SLOT_LIVE, false, nullptr);
+		live_list->on_zoom = [](int d) { change_font(true, d); };
+		v->addWidget(live_list, 1);
+		auto *bottom = new QHBoxLayout();
+		auto *hint = new QLabel(T("Panel.DirectoAyuda"));
+		hint->setObjectName("hint");
+		bottom->addWidget(hint, 1);
+		auto *end = new QPushButton(T("Panel.IrAlFinal"));
+		end->setVisible(false);
+		bottom->addWidget(end);
+		v->addLayout(bottom);
+		filters->changed = [this](int f, bool ev) {
+			live_list->model.filter = f;
+			live_list->model.only_events = ev;
+			live_list->refilter();
+		};
+		live_list->on_follow_changed = [this, end]() { end->setVisible(!live_list->follow); };
+		connect(end, &QPushButton::clicked, this, [this]() {
+			live_list->scrollToBottom();
+			live_list->follow = true;
+			live_list->on_follow_changed();
+		});
+		connect(full, &QPushButton::clicked, this, [this]() {
+			if (isFullScreen())
+				showNormal();
+			else
+				showFullScreen();
+		});
+		auto *esc = new QShortcut(QKeySequence(Qt::Key_Escape), w);
+		connect(esc, &QShortcut::activated, this, [this]() {
+			if (isFullScreen())
+				showNormal();
+		});
+		return w;
+	}
+
 	QWidget *build_history()
 	{
 		auto *w = new QWidget();
@@ -1265,7 +1418,7 @@ private:
 		hint->setObjectName("hint");
 		hint->setWordWrap(true);
 		v->addWidget(hint);
-		events_list = new ChatList(false, nullptr);
+		events_list = new ChatList(SLOT_EVENTS, false, nullptr);
 		events_list->model.only_events = true;
 		events_list->refilter();
 		v->addWidget(events_list, 1);
@@ -1278,7 +1431,7 @@ private:
 			if (x->m.seq == sel_seq) {
 				x->m.hidden |= hidden;
 				x->m.highlighted |= highlighted;
-				x->doc_w = -1;
+				x->dirty();
 			}
 		list->viewport()->update();
 		refresh_selected();
@@ -1561,12 +1714,14 @@ public:
 		v->addLayout(head);
 		auto *filters = new FilterBar(false);
 		v->addWidget(filters);
-		list = new ChatList(true, nullptr);
+		list = new ChatList(SLOT_DOCK, true, nullptr);
+		list->on_zoom = [](int d) { change_font(false, d); };
 		v->addWidget(list, 1);
 		auto *foot = new QHBoxLayout();
 		voice = new QCheckBox(T("Pestana.Voz"));
 		foot->addWidget(voice);
 		foot->addStretch(1);
+		foot->addWidget(font_buttons(false));
 		auto *end = new QPushButton("↓");
 		end->setToolTip(T("Panel.IrAlFinal"));
 		end->setFixedWidth(36);

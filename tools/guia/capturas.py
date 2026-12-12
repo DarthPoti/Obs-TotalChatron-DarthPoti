@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # TotalChatron by DarthPoti - imagenes de la guia a partir de capturas reales
-# del panel en OBS (xvfb, env TOTALCHATRON_ABRIR_PANEL + TOTALCHATRON_PESTANA=0..4 -> tabN.png;
+# del panel en OBS (xvfb, env TOTALCHATRON_ABRIR_PANEL + TOTALCHATRON_PESTANA=0..5 -> tabN.png;
 # OBS en el idioma de la guia: Language= en global.ini).
 # Uso: python3 capturas.py <carpeta con capturas> <data/guia/xx>
 # Copyright (C) 2026 DarthPoti
@@ -27,9 +27,9 @@ logo = Image.open(os.path.join(ROOT, 'assets/totalchatron-social-1280x640.png'))
 for n in ('paso-1', 'paso-7', 'novedades'):
     fit(logo).save(f'{out}/{n}.png')
 tab = lambda i: Image.open(f'{src}/tab{i}.png')
-fit(tab(2), (0, 0, 1280, 800)).save(f'{out}/paso-2.png')
+fit(tab(3), (0, 0, 1280, 800)).save(f'{out}/paso-2.png')
 fit(tab(0), (0, 0, 1280, 800)).save(f'{out}/paso-3.png')
-fit(tab(1), (0, 0, 1280, 800)).save(f'{out}/paso-4.png')
-fit(tab(3), (0, 0, 1280, 800)).save(f'{out}/paso-5.png')
-fit(tab(4), (0, 0, 1280, 800)).save(f'{out}/paso-6.png')
+fit(tab(2), (0, 0, 1280, 800)).save(f'{out}/paso-4.png')
+fit(tab(4), (0, 0, 1280, 800)).save(f'{out}/paso-5.png')
+fit(tab(5), (0, 0, 1280, 800)).save(f'{out}/paso-6.png')
 print('listo', out)

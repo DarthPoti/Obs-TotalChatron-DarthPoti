@@ -8,3 +8,5 @@
 - Filtros: comandos, bots conocidos, enlaces, palabras y usuarios bloqueados.
 - Señal `totalchatron_message` para otros plugins gama Tron (WelcomeTron).
 - Guía de uso con capturas, actualizador integrado e instalador común CodePoti.
+- Letra del chat del panel ajustable (A− / A+ o Ctrl + rueda) y pestaña «En directo» con solo el chat y pantalla completa.
+- Propiedades de cada fuente: tamaño de letra propio y disposición vertical u horizontal (cinta que pasa, con cualquier estilo). Al cambiar estilo o tamaño, lo que se ve se redibuja al momento.
