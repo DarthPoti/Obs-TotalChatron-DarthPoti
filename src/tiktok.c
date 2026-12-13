@@ -203,6 +203,19 @@ static void tt_social(tc_conn_t *c, const uint8_t *d, size_t len)
 	tc_msg_free(&m);
 }
 
+/* WebcastRoomUserSeqMessage: espectadores ahora en el campo 3 (TikTok lo
+ * manda cada pocos segundos) */
+static void tt_viewers(tc_conn_t *c, const uint8_t *d, size_t len)
+{
+	pb_reader_t r = pb_reader(d, len);
+	pb_field_t f;
+	while (pb_next(&r, &f))
+		if (f.field == 3 && f.type == 0) {
+			tc_conn_viewers(c, (long long)f.num);
+			return;
+		}
+}
+
 /* WebcastResponse: mensajes(1), cursor(2), internalExt(5), routeParams(7),
  * needAck(9), pushServer(10) */
 typedef struct {
@@ -250,6 +263,8 @@ static void tt_process(tc_conn_t *c, const uint8_t *d, size_t len, tt_resp_t *ou
 				tt_gift(c, payload, plen);
 			else if (!strcmp(method, "WebcastSocialMessage"))
 				tt_social(c, payload, plen);
+			else if (!strcmp(method, "WebcastRoomUserSeqMessage"))
+				tt_viewers(c, payload, plen);
 		} else if (!out) {
 			continue;
 		} else if (f.field == 2 && f.type == 2) {

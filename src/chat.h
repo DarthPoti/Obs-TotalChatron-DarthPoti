@@ -26,6 +26,7 @@ typedef enum {
 	TC_EV_DELETE_USER, /* moderacion: borrar todo de user_id = target_id */
 	TC_EV_CLEAR,       /* moderacion: vaciar el chat */
 	TC_EV_STATUS,      /* estado de la conexion (texto en status) */
+	TC_EV_VIEWERS,     /* espectadores del directo ahora (en amount; -1 = no se sabe) */
 } tc_event_t;
 
 /* Insignias/rol (se combinan) */

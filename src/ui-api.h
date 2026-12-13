@@ -49,6 +49,7 @@ struct tc_ui_status {
 	bool enabled;
 	int status; /* tc_status_t */
 	char text[160];
+	long long viewers; /* espectadores ahora; -1 = no se sabe */
 };
 
 struct tc_core_api {

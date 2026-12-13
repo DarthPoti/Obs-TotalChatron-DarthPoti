@@ -68,6 +68,16 @@ TC_UI_API int tc_raster_card(int abi, const struct tc_raster_in *in, struct tc_r
 typedef int (*tc_raster_card_fn)(int abi, const struct tc_raster_in *in, struct tc_raster_out *out);
 TC_UI_API void tc_raster_free(struct tc_raster_out *out);
 typedef void (*tc_raster_free_fn)(struct tc_raster_out *out);
+/* Barra de espectadores (encima del chat en escena) */
+struct tc_raster_viewers_in {
+	const struct tc_raster_style *style;
+	const char *label;    /* "ESPECTADORES" (traducido) */
+	long long total;      /* -1 = no se sabe */
+	long long per[4];     /* por red (tc_platform_t); -1 = no sale, -2 = sale con «—» */
+	const char *thousands; /* separador de miles: "." o "," */
+};
+TC_UI_API int tc_raster_viewers(int abi, const struct tc_raster_viewers_in *in, struct tc_raster_out *out);
+typedef int (*tc_raster_viewers_fn)(int abi, const struct tc_raster_viewers_in *in, struct tc_raster_out *out);
 /* Registra las letras .ttf/.otf de una carpeta (UTF-8). Devuelve cuantas. */
 TC_UI_API int tc_raster_load_fonts(int abi, const char *dir);
 typedef int (*tc_raster_load_fonts_fn)(int abi, const char *dir);

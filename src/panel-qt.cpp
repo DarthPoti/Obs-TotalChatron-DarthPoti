@@ -693,6 +693,7 @@ class PrompterWindow : public QWidget {
 public:
 	ChatList *list;
 	QPushButton *net[4];
+	QLabel *total;
 	/* ventana suelta (sin padre): no se minimiza ni se cierra con el panel */
 	PrompterWindow() : QWidget(nullptr, Qt::Window)
 	{
@@ -706,6 +707,10 @@ public:
 		top->setSpacing(6);
 		tc_config c;
 		A->get_config(&c);
+		total = new QLabel();
+		total->setToolTip(T("Panel.EspectadoresAyuda"));
+		total->setStyleSheet("color:#e6ebf0;font-weight:700;padding:0 8px 0 2px;");
+		top->addWidget(total);
 		for (int i = 0; i < 4; i++) {
 			net[i] = new QPushButton(kNetChip[i]);
 			net[i]->setObjectName("chip");
@@ -737,6 +742,34 @@ public:
 		connect(close_btn, &QPushButton::clicked, this, [this]() { close(); });
 		auto *esc = new QShortcut(QKeySequence(Qt::Key_Escape), this);
 		connect(esc, &QShortcut::activated, this, [this]() { close(); });
+		Store::get()->on_status.add(this, [this]() { refresh_viewers(); });
+		refresh_viewers();
+	}
+	/* espectadores: total delante y los de cada red en su boton */
+	void refresh_viewers()
+	{
+		long long per[4] = {-1, -1, -1, -1}, sum = -1;
+		for (auto &s : Store::get()->status) {
+			if (s.platform < 0 || s.platform > 3 || s.viewers < 0)
+				continue;
+			per[s.platform] = (per[s.platform] < 0 ? 0 : per[s.platform]) + s.viewers;
+			sum = (sum < 0 ? 0 : sum) + s.viewers;
+		}
+		const QString sep = T("Fuente.Miles"); /* separador de miles del idioma de OBS */
+		auto fmt = [&](long long n) {
+			if (n < 0)
+				return QString("—");
+			QString d = QString::number(n), r;
+			for (int i = 0; i < d.size(); i++) {
+				if (i && (d.size() - i) % 3 == 0)
+					r += sep;
+				r += d[i];
+			}
+			return r;
+		};
+		total->setText(T("Panel.Espectadores") + " " + fmt(sum));
+		for (int i = 0; i < 4; i++)
+			net[i]->setText(QString("%1  %2").arg(kNetChip[i], fmt(per[i])));
 	}
 	/* abre a pantalla completa en esa pantalla */
 	void show_on(QScreen *scr)

@@ -15,6 +15,7 @@
 #include <util/dstr.h>
 #include <ctype.h>
 #include <string.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <time.h>
 #include "hub.h"
@@ -37,6 +38,7 @@ struct slot {
 	tc_conn_t *conn;
 	int status;
 	char text[160];
+	long long viewers; /* -1 = no se sabe */
 };
 
 static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -228,6 +230,8 @@ static void slot_status(int si, const tc_msg_t *m)
 	pthread_mutex_lock(&mtx);
 	if (si >= 0 && si < num_slots) {
 		slots[si].status = m->status;
+		if (m->status != TC_ST_CONNECTED) /* sin conexion o sin directo: no se sabe */
+			slots[si].viewers = -1;
 		copy(slots[si].text, sizeof(slots[si].text), m->status_text);
 	}
 	pthread_mutex_unlock(&mtx);
@@ -261,7 +265,7 @@ void tc_hub_push(const tc_msg_t *m)
 {
 	if (!m || m->platform < 0 || m->platform >= TC_PLATFORM_COUNT)
 		return;
-	if (m->kind == TC_EV_STATUS)
+	if (m->kind == TC_EV_STATUS || m->kind == TC_EV_VIEWERS)
 		return;
 	if (m->kind == TC_EV_DELETE_MSG || m->kind == TC_EV_DELETE_USER || m->kind == TC_EV_CLEAR) {
 		pthread_mutex_lock(&mtx);
@@ -338,6 +342,13 @@ static void on_conn_msg(void *data, const tc_msg_t *m)
 		slot_status(si, m);
 		return;
 	}
+	if (m->kind == TC_EV_VIEWERS) {
+		pthread_mutex_lock(&mtx);
+		if (si >= 0 && si < num_slots)
+			slots[si].viewers = (long long)m->amount;
+		pthread_mutex_unlock(&mtx);
+		return;
+	}
 	tc_hub_push(m);
 }
 
@@ -366,6 +377,7 @@ void tc_hub_apply_config(void)
 			slots[i].enabled = c.ch[i].enabled;
 			slots[i].status = c.ch[i].enabled ? TC_ST_CONNECTING : TC_ST_STOPPED;
 			slots[i].text[0] = 0;
+			slots[i].viewers = -1;
 		}
 	}
 	pthread_mutex_unlock(&mtx);
@@ -440,9 +452,46 @@ int tc_hub_status(struct tc_ui_status *out, int max)
 		out[n].enabled = slots[i].enabled;
 		out[n].status = slots[i].status;
 		copy(out[n].text, sizeof(out[n].text), slots[i].text);
+		out[n].viewers = slots[i].enabled ? slots[i].viewers : -1;
+		const char *fake = getenv("TOTALCHATRON_ESPECTADORES"); /* pruebas */
+		if (fake && *fake) {
+			long long v[4] = {-1, -1, -1, -1};
+			sscanf(fake, "%lld,%lld,%lld,%lld", &v[0], &v[1], &v[2], &v[3]);
+			out[n].viewers = slots[i].platform >= 0 && slots[i].platform < 4 ? v[slots[i].platform] : -1;
+		}
 	}
 	pthread_mutex_unlock(&mtx);
 	return n;
+}
+
+/* Espectadores por red (suma de sus canales; -1 = ninguno conocido) y total */
+long long tc_hub_viewers(long long out[TC_PLATFORM_COUNT])
+{
+	long long total = -1;
+	for (int p = 0; p < TC_PLATFORM_COUNT; p++)
+		out[p] = -1;
+	/* pruebas (capturas): TOTALCHATRON_ESPECTADORES="tw,kk,yt,tt" (-1 = no sale) */
+	const char *fake = getenv("TOTALCHATRON_ESPECTADORES");
+	if (fake && *fake) {
+		long long v[4] = {-1, -1, -1, -1};
+		sscanf(fake, "%lld,%lld,%lld,%lld", &v[0], &v[1], &v[2], &v[3]);
+		for (int p = 0; p < TC_PLATFORM_COUNT; p++) {
+			out[p] = v[p];
+			if (v[p] >= 0)
+				total = (total < 0 ? 0 : total) + v[p];
+		}
+		return total;
+	}
+	pthread_mutex_lock(&mtx);
+	for (int i = 0; i < num_slots; i++) {
+		if (!slots[i].enabled || slots[i].viewers < 0)
+			continue;
+		int p = slots[i].platform;
+		out[p] = (out[p] < 0 ? 0 : out[p]) + slots[i].viewers;
+		total = (total < 0 ? 0 : total) + slots[i].viewers;
+	}
+	pthread_mutex_unlock(&mtx);
+	return total;
 }
 
 void tc_hub_counts(int out[4])

@@ -31,9 +31,11 @@ static void on_msg(void *data, const tc_msg_t *m)
 		n_emotes += (long)m->num_emotes;
 	if (m->flags)
 		os_atomic_inc_long(&n_flags);
-	if (quiet && m->kind != TC_EV_STATUS)
+	if (quiet && m->kind != TC_EV_STATUS && m->kind != TC_EV_VIEWERS)
 		return;
-	if (m->kind == TC_EV_STATUS) {
+	if (m->kind == TC_EV_VIEWERS) {
+		printf("[%s] ESPECTADORES %.0f\n", tc_platform_name(m->platform), m->amount);
+	} else if (m->kind == TC_EV_STATUS) {
 		printf("[%s] ESTADO %d: %s\n", tc_platform_name(m->platform), m->status, m->status_text ? m->status_text : "");
 	} else {
 		printf("[%s] %s %s%s%s (%s) f=%x: %s", tc_platform_name(m->platform), kinds[m->kind],

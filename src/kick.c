@@ -224,6 +224,26 @@ static bool kick_guest(char **url, char **token, char *err, size_t errlen)
 	return true;
 }
 
+/* Espectadores ahora (livestream.viewer_count de la ficha publica del canal).
+ * -1 si no hay directo o Kick no responde. */
+static long long kick_viewers(const char *slug)
+{
+	struct dstr url = {0};
+	dstr_printf(&url, "https://kick.com/api/v2/channels/%s", slug);
+	long status = 0;
+	char *body = tc_http("GET", url.array, "Accept: application/json\r\nUser-Agent: " TC_BROWSER_UA, NULL, &status);
+	dstr_free(&url);
+	long long n = -1;
+	obs_data_t *d = body && status == 200 ? obs_data_create_from_json(body) : NULL;
+	obs_data_t *live = d ? obs_data_get_obj(d, "livestream") : NULL;
+	if (live && obs_data_has_user_value(live, "viewer_count"))
+		n = obs_data_get_int(live, "viewer_count");
+	obs_data_release(live);
+	obs_data_release(d);
+	bfree(body);
+	return n;
+}
+
 /* Avisos ya vistos (el mismo evento llega por los dos canales): huella de
  * evento + datos, ultimos 64. Cada canal de Kick tiene su hilo: va por hilo. */
 static bool kick_seen(const char *ev, const char *data)
@@ -325,13 +345,17 @@ void tc_run_kick(tc_conn_t *c)
 		dstr_free(&hello);
 		bfree(token);
 		bool connected = false;
-		uint64_t start = os_gettime_ns(), last = start;
+		uint64_t start = os_gettime_ns(), last = start, next_viewers = 0;
 		while (!tc_conn_stopping(c)) {
 			char *msg = NULL;
 			int r = tc_ws_recv(ws, &msg, NULL, 1000);
 			if (r < 0)
 				break;
 			uint64_t now = os_gettime_ns();
+			if (connected && now >= next_viewers && slug[0]) { /* cada minuto */
+				next_viewers = now + 60000000000ULL;
+				tc_conn_viewers(c, kick_viewers(slug));
+			}
 			/* Sin noticias en 60 s (el servidor hace ping cada 25 s) o el permiso
 			 * de invitado va a caducar (45 min): conexion nueva */
 			if (r == 0) {

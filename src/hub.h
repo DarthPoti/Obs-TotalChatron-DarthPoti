@@ -8,7 +8,9 @@
 #include "chat.h"
 #include "ui-api.h"
 
-void tc_hub_init(void);     /* carga ajustes y conecta */
+void tc_hub_init(void);
+/* Espectadores por red (-1 = no se sabe) y total (-1 si ninguno) */
+long long tc_hub_viewers(long long out[4]);     /* carga ajustes y conecta */
 void tc_hub_shutdown(void);
 void tc_hub_apply_config(void); /* tras cambiar ajustes: reconecta lo que cambie */
 /* Entrada comun de todos los mensajes (conectores, pruebas, demo) */

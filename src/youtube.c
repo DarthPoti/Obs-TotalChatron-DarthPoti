@@ -226,6 +226,26 @@ static void handle_action(tc_conn_t *c, obs_data_t *a)
 	}
 }
 
+/* Espectadores ahora ("originalViewCount" de updated_metadata, la misma
+ * consulta que hace la web para el contador). -1 si no se sabe. */
+static long long yt_viewers(const char *video, const char *ver)
+{
+	struct dstr body = {0};
+	dstr_printf(&body, "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"%s\",\"hl\":\"es\"}},\"videoId\":\"%s\"}",
+		    ver, video);
+	long status = 0;
+	char *resp = tc_http("POST", "https://www.youtube.com/youtubei/v1/updated_metadata?prettyPrint=false",
+			     YT_HEADERS "\r\nContent-Type: application/json", body.array, &status);
+	dstr_free(&body);
+	long long n = -1;
+	char *v = resp && status == 200 ? tc_extract_between(resp, "\"originalViewCount\":\"", '"') : NULL;
+	if (v && *v >= '0' && *v <= '9')
+		n = atoll(v);
+	bfree(v);
+	bfree(resp);
+	return n;
+}
+
 /* Busca en la pagina el id del directo, la version del cliente y el
  * primer "continuation" del chat. false si no esta en directo. */
 static bool yt_find_live(const char *page, char **video, char **ver, char **cont)
@@ -263,7 +283,12 @@ void tc_run_youtube(tc_conn_t *c)
 		}
 		tc_conn_status(c, TC_ST_CONNECTED, "Conectado (beta)");
 		int fails = 0;
+		uint64_t next_viewers = 0;
 		while (!tc_conn_stopping(c) && cont && fails < 5) {
+			if (video && *video && os_gettime_ns() >= next_viewers) { /* cada minuto */
+				next_viewers = os_gettime_ns() + 60000000000ULL;
+				tc_conn_viewers(c, yt_viewers(video, ver));
+			}
 			struct dstr body = {0};
 			dstr_printf(&body,
 				    "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"%s\",\"hl\":\"es\"}},\"continuation\":\"%s\"}",

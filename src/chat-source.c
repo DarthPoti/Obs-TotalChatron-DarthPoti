@@ -26,6 +26,7 @@
 #include "emote-img.h"
 #include "qtbridge.h"
 #include "config.h"
+#include "hub.h"
 
 /* ------------------------------------------------------------ estilo */
 
@@ -54,6 +55,7 @@ struct tc_style {
 	int margin;    /* margen dentro de la fuente */
 	int anim;      /* enum anim */
 	bool ticker;   /* Teletipo: franja horizontal */
+	int hdr;       /* alto reservado arriba para la barra de espectadores (0 = sin ella) */
 };
 
 static const struct tc_style default_style = {
@@ -117,6 +119,13 @@ struct tc_chat_source {
 	struct tc_style st;
 	int font_over; /* 0 = la letra de la pestana Estilos */
 	int layout;    /* LAYOUT_* */
+	bool viewers;  /* barra de espectadores encima */
+	/* barra de espectadores: la dibuja el hilo de dibujo, la sube el de video */
+	uint8_t *hdr_rgba;
+	int hdr_w, hdr_h;
+	bool hdr_new, hdr_clear;
+	gs_texture_t *hdr_tex;
+	int hdr_tex_w, hdr_tex_h;
 	struct pending_msg *recent[RECENT_MAX]; /* ultimos mensajes, para redibujarlos */
 	int n_recent;
 	bool restyle; /* el estilo ha cambiado: redibujar lo que se ve */
@@ -373,12 +382,94 @@ static void redraw_recent(struct tc_chat_source *s)
 	da_free(cards);
 }
 
+/* Barra de espectadores: se vuelve a dibujar solo si cambian las cifras o
+ * el estilo (se mira cada segundo; los conectores las traen cada minuto) */
+struct hdr_state {
+	long long total, per[4];
+	struct tc_style st;
+	bool on;
+	uint64_t next;
+};
+
+static void header_update(struct tc_chat_source *s, struct hdr_state *h)
+{
+	uint64_t now = os_gettime_ns();
+	pthread_mutex_lock(&s->mtx);
+	struct tc_style st = s->st;
+	bool on = s->viewers;
+	pthread_mutex_unlock(&s->mtx);
+	bool style_changed = memcmp(&st, &h->st, sizeof(st)) != 0;
+	if (on == h->on && !style_changed && now < h->next)
+		return;
+	h->next = now + 1000000000ULL;
+	if (!on) {
+		if (h->on) {
+			pthread_mutex_lock(&s->mtx);
+			bfree(s->hdr_rgba);
+			s->hdr_rgba = NULL;
+			s->hdr_new = false;
+			s->hdr_clear = true;
+			pthread_mutex_unlock(&s->mtx);
+		}
+		h->on = false;
+		return;
+	}
+	long long per[4];
+	long long total = tc_hub_viewers(per);
+	if (h->on && !style_changed && total == h->total && !memcmp(per, h->per, sizeof(per)))
+		return;
+	const struct tc_qt_fns *qt = tc_qt();
+	if (!qt->raster_viewers || !qt->raster_free)
+		return;
+	struct tc_raster_style rs = {
+		.id = st.style, .background = st.background, .width = st.card_w, .font_px = st.font_px,
+		.pad_x = st.pad_x, .pad_y = st.pad_y, .radius = st.radius,
+		.bg = st.bg, .text = st.text, .font_body = "Inter", .font_label = "Oswald",
+	};
+	struct tc_raster_viewers_in in = {
+		.style = &rs, .label = obs_module_text("Fuente.EspectadoresRotulo"), .total = total,
+		.thousands = obs_module_text("Fuente.Miles"),
+	};
+	/* redes activas sin cifra (sin directo): salen con «—» (-2); las que no
+	 * se usan no salen (-1) */
+	struct tc_config cfg;
+	tc_config_get(&cfg);
+	bool any[4] = {0};
+	for (int i = 0; i < cfg.num_ch; i++)
+		if (cfg.ch[i].enabled && cfg.ch[i].platform >= 0 && cfg.ch[i].platform < 4)
+			any[cfg.ch[i].platform] = true;
+	for (int i = 0; i < 4; i++)
+		in.per[i] = per[i] >= 0 ? per[i] : any[i] ? -2 : -1;
+	struct tc_raster_out out = {0};
+	if (!qt->raster_viewers(TC_RASTER_ABI, &in, &out) || !out.rgba) {
+		qt->raster_free(&out);
+		return;
+	}
+	uint8_t *copy = bmemdup(out.rgba, (size_t)out.stride * (size_t)out.height);
+	int w = out.width, hh = out.height;
+	qt->raster_free(&out);
+	pthread_mutex_lock(&s->mtx);
+	bfree(s->hdr_rgba);
+	s->hdr_rgba = copy;
+	s->hdr_w = w;
+	s->hdr_h = hh;
+	s->hdr_new = true;
+	pthread_mutex_unlock(&s->mtx);
+	h->on = true;
+	h->st = st;
+	h->total = total;
+	memcpy(h->per, per, sizeof(per));
+}
+
 static void *worker_loop(void *arg)
 {
 	struct tc_chat_source *s = arg;
 	os_set_thread_name("totalchatron-raster");
 	bool warned = false;
+	struct hdr_state hdr;
+	memset(&hdr, 0, sizeof(hdr));
 	while (!os_atomic_load_long(&s->quit)) {
+		header_update(s, &hdr);
 		pthread_mutex_lock(&s->mtx);
 		struct pending_msg *m = s->head;
 		if (m) {
@@ -532,7 +623,7 @@ void tc_chat_sources_broadcast(const tc_msg_t *m)
 }
 
 /* Estilo de una fuente: la pestana Estilos + lo propio de la fuente */
-static struct tc_style build_style(const struct tc_config *c, int font_over, int layout)
+static struct tc_style build_style(const struct tc_config *c, int font_over, int layout, bool viewers)
 {
 	struct tc_style st = default_style;
 	const int k = font_over > 0 ? font_over : c->font_px; /* separaciones a escala (estan a 17 px) */
@@ -581,13 +672,19 @@ static struct tc_style build_style(const struct tc_config *c, int font_over, int
 		st.height = k > 17 ? 900 * k / 17 : 900;
 		st.card_w = st.width;
 	}
+	if (viewers) {
+		/* barra de espectadores arriba (como la dibuja tc_raster_viewers) + aire */
+		st.hdr = (int)ceil(k * 2.2) + 2 + 8 * k / 17;
+		if (st.ticker) /* la cinta crece hacia arriba para que quepa */
+			st.height += st.hdr;
+	}
 	return st;
 }
 
 /* Con g_sources_mtx cogido */
 static void apply_style(struct tc_chat_source *s)
 {
-	struct tc_style st = build_style(&g_cfg, s->font_over, s->layout);
+	struct tc_style st = build_style(&g_cfg, s->font_over, s->layout, s->viewers);
 	pthread_mutex_lock(&s->mtx);
 	bool changed = memcmp(&st, &s->st, sizeof(st)) != 0;
 	s->st = st;
@@ -625,6 +722,7 @@ static void read_settings(struct tc_chat_source *s, obs_data_t *settings)
 	s->font_over = f <= 0 ? 0 : f < 10 ? 10 : f > 96 ? 96 : f;
 	int l = (int)obs_data_get_int(settings, "disposicion");
 	s->layout = l < 0 || l > 2 ? LAYOUT_STYLE : l;
+	s->viewers = obs_data_get_bool(settings, "espectadores");
 }
 
 static void *cs_create(obs_data_t *settings, obs_source_t *src)
@@ -634,7 +732,7 @@ static void *cs_create(obs_data_t *settings, obs_source_t *src)
 	read_settings(s, settings);
 	pthread_mutex_lock(&g_sources_mtx);
 	if (g_cfg_set)
-		s->st = build_style(&g_cfg, s->font_over, s->layout);
+		s->st = build_style(&g_cfg, s->font_over, s->layout, s->viewers);
 	else
 		s->st = default_style;
 	pthread_mutex_unlock(&g_sources_mtx);
@@ -661,6 +759,7 @@ static void cs_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_int(settings, "tamano", 0);
 	obs_data_set_default_int(settings, "disposicion", LAYOUT_STYLE);
+	obs_data_set_default_bool(settings, "espectadores", false);
 }
 
 static obs_properties_t *cs_properties(void *data)
@@ -675,6 +774,8 @@ static obs_properties_t *cs_properties(void *data)
 	obs_property_list_add_int(p, obs_module_text("Fuente.DispEstilo"), LAYOUT_STYLE);
 	obs_property_list_add_int(p, obs_module_text("Fuente.DispVertical"), LAYOUT_VERTICAL);
 	obs_property_list_add_int(p, obs_module_text("Fuente.DispHorizontal"), LAYOUT_HORIZONTAL);
+	p = obs_properties_add_bool(props, "espectadores", obs_module_text("Fuente.Espectadores"));
+	obs_property_set_long_description(p, obs_module_text("Fuente.EspectadoresAyuda"));
 	obs_properties_add_text(props, "ayuda", obs_module_text("Fuente.PropAyuda"), OBS_TEXT_INFO);
 	return props;
 }
@@ -695,7 +796,10 @@ static void cs_destroy(void *data)
 		pending_free(s->head);
 		s->head = n;
 	}
+	bfree(s->hdr_rgba);
 	obs_enter_graphics();
+	if (s->hdr_tex)
+		gs_texture_destroy(s->hdr_tex);
 	for (size_t i = 0; i < s->ready.num; i++)
 		card_free(s->ready.array[i]);
 	for (size_t i = 0; i < s->shown.num; i++)
@@ -971,14 +1075,46 @@ static void cs_render(void *data, gs_effect_t *effect)
 	DARRAY(char *) dids = {0};
 	DARRAY(char *) dusers = {0};
 	bool clear;
+	uint8_t *hdr_rgba = NULL;
+	int hdr_w = 0, hdr_h = 0;
+	bool hdr_clear = false;
 	pthread_mutex_lock(&s->mtx);
 	stc = s->st;
+	if (s->hdr_new) {
+		hdr_rgba = s->hdr_rgba;
+		s->hdr_rgba = NULL;
+		hdr_w = s->hdr_w;
+		hdr_h = s->hdr_h;
+		s->hdr_new = false;
+	}
+	hdr_clear = s->hdr_clear;
+	s->hdr_clear = false;
 	da_move(fresh, s->ready);
 	da_move(dids, s->del_ids);
 	da_move(dusers, s->del_users);
 	clear = s->clear_all;
 	s->clear_all = false;
 	pthread_mutex_unlock(&s->mtx);
+
+	if ((hdr_clear || hdr_rgba) && s->hdr_tex) {
+		gs_texture_destroy(s->hdr_tex);
+		s->hdr_tex = NULL;
+	}
+	if (hdr_rgba) {
+		const uint8_t *planes[1] = {hdr_rgba};
+		s->hdr_tex = gs_texture_create((uint32_t)hdr_w, (uint32_t)hdr_h, GS_RGBA, 1, planes, 0);
+		s->hdr_tex_w = hdr_w;
+		s->hdr_tex_h = hdr_h;
+		bfree(hdr_rgba);
+	}
+	/* barra de espectadores: arriba y centrada (si cabe; si no, se encoge) */
+	if (s->hdr_tex && st->hdr > 0) {
+		float bw = (float)s->hdr_tex_w, bh = (float)s->hdr_tex_h;
+		const float maxw = (float)st->width - 2.f * (float)st->margin;
+		const float sc = bw > maxw && maxw > 0 ? maxw / bw : 1.f;
+		draw_tex_part(s->hdr_tex, ((float)st->width - bw * sc) / 2.f, (float)st->margin, bw * sc, bh * sc, 1.f, true, 0, 0,
+			      (uint32_t)bw, (uint32_t)bh);
+	}
 
 	if (clear) /* antes de poner las nuevas (al cambiar el estilo llegan juntas) */
 		for (size_t i = 0; i < s->shown.num; i++)
@@ -1049,7 +1185,7 @@ static void cs_render(void *data, gs_effect_t *effect)
 		/* Teletipo trae su franja; con otro estilo, cada mensaje con su fondo */
 		const bool band_on = !strcmp(st->style, "teletipo");
 		const float H = (float)st->height, W = (float)st->width;
-		const float band = band_on ? 48.f * st->font_px / 17.f : H;
+		const float band = band_on ? 48.f * st->font_px / 17.f : H - (float)st->hdr;
 		if (band_on) {
 			draw_rect(0, H - band, W, band, 0xD10A0D12, 1);
 			draw_rect(0, H - band - 2, W * 0.5f, 2, 0xFFCF4655, 1);
@@ -1121,9 +1257,10 @@ static void cs_render(void *data, gs_effect_t *effect)
 			c->born = c->instant ? s->clock - 60 : s->clock;
 		struct pose p = pose_for(st, c, s->clock - c->born);
 		float fade = 1;
-		const float top = (float)(st->margin + st->fade_top);
+		const float top0 = (float)(st->margin + st->hdr); /* debajo de la barra de espectadores */
+		const float top = top0 + (float)st->fade_top;
 		if (c->y < top)
-			fade = c->y <= st->margin ? 0.f : (c->y - (float)st->margin) / (float)st->fade_top;
+			fade = c->y <= top0 ? 0.f : (c->y - top0) / (float)st->fade_top;
 		if (fade <= 0.01f)
 			continue;
 		draw_card(s, c, (float)st->margin, c->y, &p, fade);

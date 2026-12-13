@@ -20,6 +20,8 @@ struct tc_conn {
 /* Entrega un mensaje (nada si ya se paro). */
 void tc_conn_emit(tc_conn_t *c, tc_msg_t *m);
 void tc_conn_status(tc_conn_t *c, tc_status_t st, const char *text);
+/* Espectadores del directo ahora (-1 = no se sabe, p. ej. sin directo) */
+void tc_conn_viewers(tc_conn_t *c, long long n);
 /* Duerme ms (en trozos). false si hay que parar. */
 bool tc_conn_sleep(tc_conn_t *c, int ms);
 static inline bool tc_conn_stopping(tc_conn_t *c)

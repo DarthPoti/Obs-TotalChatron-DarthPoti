@@ -101,6 +101,14 @@ void tc_conn_status(tc_conn_t *c, tc_status_t st, const char *text)
 	tc_msg_free(&m);
 }
 
+void tc_conn_viewers(tc_conn_t *c, long long n)
+{
+	tc_msg_t m = {0};
+	m.kind = TC_EV_VIEWERS;
+	m.amount = (double)n;
+	tc_conn_emit(c, &m);
+}
+
 bool tc_conn_sleep(tc_conn_t *c, int ms)
 {
 	while (ms > 0 && !tc_conn_stopping(c)) {

@@ -137,6 +137,8 @@ int main(int argc, char **argv)
 	obs_data_t *props = obs_data_create();
 	if (getenv("TC_TAMANO"))
 		obs_data_set_int(props, "tamano", atoi(getenv("TC_TAMANO")));
+	if (getenv("TC_ESPECTADORES"))
+		obs_data_set_bool(props, "espectadores", true);
 	if (getenv("TC_DISPOSICION"))
 		obs_data_set_int(props, "disposicion", atoi(getenv("TC_DISPOSICION")));
 	src = obs_source_create("totalchatron_chat", "TotalChatron · Chat", props, nullptr);

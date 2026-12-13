@@ -16,6 +16,7 @@
 #include <QTextCursor>
 #include <QAbstractTextDocumentLayout>
 #include <QFontDatabase>
+#include <QFontMetrics>
 #include <QLinearGradient>
 #include <QDir>
 #include <QUrl>
@@ -1126,6 +1127,115 @@ extern "C" TC_UI_API int tc_raster_card(int abi, const struct tc_raster_in *in, 
 			out->num_emotes = ne;
 		}
 	}
+	return 1;
+}
+
+/* Barra de espectadores: rotulo + total y, al lado, el chip de cada red con
+ * los suyos. Con los colores y chips del estilo elegido. */
+extern "C" TC_UI_API int tc_raster_viewers(int abi, const struct tc_raster_viewers_in *in, struct tc_raster_out *out)
+{
+	if (abi != TC_RASTER_ABI || !in || !out || !in->style)
+		return 0;
+	memset(out, 0, sizeof(*out));
+	const tc_raster_style &st = *in->style;
+	const Look k = look_for(st.id);
+	const double s = (st.font_px > 6 ? st.font_px : 17) / 17.0;
+	const int px = std::max(8, int(std::lround(17 * s)));
+	const QString sep = QString::fromUtf8(in->thousands && *in->thousands ? in->thousands : ".");
+	auto num = [&](long long n) {
+		if (n < 0)
+			return QString::fromUtf8("—");
+		QString d = QString::number(n), r;
+		for (int i = 0; i < d.size(); i++) {
+			if (i && (d.size() - i) % 3 == 0)
+				r += sep;
+			r += d[i];
+		}
+		return r;
+	};
+	QFont labelf(k.label_font);
+	labelf.setPixelSize(std::max(7, int(px * 0.62)));
+	labelf.setBold(k.label_font == "Oswald");
+	labelf.setLetterSpacing(QFont::AbsoluteSpacing, px * 0.075);
+	QFont bigf(k.body);
+	bigf.setPixelSize(std::max(8, int(px * 1.15)));
+	bigf.setBold(true);
+	QFont numf(k.body);
+	numf.setPixelSize(px);
+	numf.setBold(true);
+	QFont chipf("Inter");
+	chipf.setPixelSize(std::max(7, int(px * 0.58)));
+	chipf.setBold(true);
+
+	const QString label = QString::fromUtf8(in->label ? in->label : "").toUpper();
+	const QString total = num(in->total);
+	QFontMetricsF ml(labelf), mb(bigf), mn(numf);
+	const double pad_x = 14 * s, h = std::ceil(px * 2.2), chip_w = px * 1.45, chip_h = px * 1.0, gap = 9 * s;
+	const double dot = px * 0.42;
+	double w = pad_x + dot + 7 * s + ml.horizontalAdvance(label) + 8 * s + mb.horizontalAdvance(total);
+	for (int i = 0; i < 4; i++)
+		if (in->per[i] != -1)
+			w += 2 * gap + chip_w + 6 * s + mn.horizontalAdvance(num(in->per[i]));
+	w += pad_x;
+	const int W = int(std::ceil(w)) + 2, H = int(h) + 2;
+	QImage img(W, H, QImage::Format_ARGB32_Premultiplied);
+	img.fill(Qt::transparent);
+	QPainter p(&img);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setRenderHint(QPainter::TextAntialiasing);
+	const QRectF r(1, 1, W - 2, H - 2);
+	QColor bg = argb(st.bg ? st.bg : 0xE011161D);
+	if (k.visor)
+		bg = QColor(0, 0, 0, 235);
+	const double rad = std::min(r.height() / 2, std::max(2.0, st.radius * 1.0));
+	p.setPen(QPen(QColor(255, 255, 255, 28), 1));
+	p.setBrush(bg);
+	p.drawRoundedRect(r, rad, rad);
+	/* franja de dos colores abajo (rojo/azul DarthPoti) */
+	p.setPen(Qt::NoPen);
+	p.fillRect(QRectF(r.left() + rad, r.bottom() - 2 * s, (r.width() - 2 * rad) / 2, 2 * s), QColor(0xcf, 0x46, 0x55));
+	p.fillRect(QRectF(r.center().x(), r.bottom() - 2 * s, (r.width() - 2 * rad) / 2, 2 * s), QColor(0x3e, 0x8f, 0xd6));
+
+	double x = r.left() + pad_x;
+	const double cy = r.center().y() - 1 * s;
+	p.setBrush(QColor(0xe8, 0x3b, 0x4f)); /* punto rojo de "en directo" */
+	p.drawEllipse(QPointF(x + dot / 2, cy), dot / 2, dot / 2);
+	x += dot + 7 * s;
+	const QColor text = k.text.isValid() ? k.text : QColor(0xe6, 0xeb, 0xf0);
+	p.setFont(labelf);
+	p.setPen(QColor(text.red(), text.green(), text.blue(), 190));
+	p.drawText(QRectF(x, r.top(), ml.horizontalAdvance(label) + 2, r.height() - 2 * s), Qt::AlignVCenter | Qt::AlignLeft, label);
+	x += ml.horizontalAdvance(label) + 8 * s;
+	p.setFont(bigf);
+	p.setPen(text);
+	p.drawText(QRectF(x, r.top(), mb.horizontalAdvance(total) + 2, r.height() - 2 * s), Qt::AlignVCenter | Qt::AlignLeft, total);
+	x += mb.horizontalAdvance(total);
+	for (int i = 0; i < 4; i++) {
+		if (in->per[i] == -1)
+			continue;
+		x += gap;
+		p.setPen(QPen(QColor(255, 255, 255, 40), 1));
+		p.drawLine(QPointF(x, cy - px * 0.45), QPointF(x, cy + px * 0.45));
+		x += gap;
+		paint_chip(p, QRectF(x, cy - chip_h / 2, chip_w, chip_h), k.chip == CH_NEON || k.chip == CH_HOLO ? k.chip : CH_FILLED,
+			   net_color[i], chipf, i, s);
+		x += chip_w + 6 * s;
+		const QString n = num(in->per[i]);
+		p.setFont(numf);
+		p.setPen(text);
+		p.drawText(QRectF(x, r.top(), mn.horizontalAdvance(n) + 2, r.height() - 2 * s), Qt::AlignVCenter | Qt::AlignLeft, n);
+		x += mn.horizontalAdvance(n);
+	}
+	p.end();
+	QImage outimg = img.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+	out->width = outimg.width();
+	out->height = outimg.height();
+	out->stride = outimg.width() * 4;
+	out->rgba = (uint8_t *)malloc((size_t)out->stride * out->height);
+	if (!out->rgba)
+		return 0;
+	for (int yy = 0; yy < out->height; yy++)
+		memcpy(out->rgba + (size_t)yy * out->stride, outimg.constScanLine(yy), (size_t)out->stride);
 	return 1;
 }
 
