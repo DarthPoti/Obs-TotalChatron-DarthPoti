@@ -52,6 +52,7 @@ void tc_config_defaults(struct tc_config *c)
 	c->voice_names = true;
 	c->panel_px = 14;
 	c->live_px = 24;
+	c->prompt_mask = 0xF;
 	c->hide_commands = true;
 	c->hide_bots = true;
 	c->hide_links = false;
@@ -107,6 +108,7 @@ void tc_config_load(void)
 		GETS("voz_nombre", voice)
 		GETI("panel_letra", panel_px, 10, 40)
 		GETI("directo_letra", live_px, 12, 72)
+		GETI("lectura_redes", prompt_mask, 0, 15)
 		GETB("ocultar_comandos", hide_commands)
 		GETB("ocultar_bots", hide_bots)
 		GETB("ocultar_enlaces", hide_links)
@@ -167,6 +169,7 @@ static void save(const struct tc_config *c)
 	obs_data_set_string(d, "voz_nombre", c->voice);
 	obs_data_set_int(d, "panel_letra", c->panel_px);
 	obs_data_set_int(d, "directo_letra", c->live_px);
+	obs_data_set_int(d, "lectura_redes", c->prompt_mask);
 	obs_data_set_bool(d, "ocultar_comandos", c->hide_commands);
 	obs_data_set_bool(d, "ocultar_bots", c->hide_bots);
 	obs_data_set_bool(d, "ocultar_enlaces", c->hide_links);
@@ -205,6 +208,7 @@ static void set(const struct tc_config *in, bool persist)
 	c.voice_volume = clampi(c.voice_volume, 0, 100);
 	c.panel_px = clampi(c.panel_px, 10, 40);
 	c.live_px = clampi(c.live_px, 12, 72);
+	c.prompt_mask = clampi(c.prompt_mask, 0, 15);
 	pthread_mutex_lock(&mtx);
 	cfg = c;
 	loaded = true;

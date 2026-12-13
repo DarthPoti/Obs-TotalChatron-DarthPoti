@@ -34,6 +34,10 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QShortcut>
+#include <QScreen>
+#include <QWindow>
+#include <QMenu>
+#include <QGuiApplication>
 #include <QKeySequence>
 #include <QWheelEvent>
 #include <QSlider>
@@ -136,13 +140,13 @@ QString status_color(int st, bool enabled)
 
 /* Listas que pintan mensajes: cada una guarda su propio maquetado (ancho y
  * tamano de letra distintos) */
-enum { SLOT_CHAT, SLOT_EVENTS, SLOT_DOCK, SLOT_LIVE, NUM_SLOTS };
+enum { SLOT_CHAT, SLOT_EVENTS, SLOT_DOCK, SLOT_LIVE, SLOT_PROMPT, NUM_SLOTS };
 
 struct Msg {
 	tc_ui_msg m;
 	std::shared_ptr<QTextDocument> doc[NUM_SLOTS]; /* maquetado para doc_w y doc_px */
-	int doc_w[NUM_SLOTS] = {-1, -1, -1, -1};
-	int doc_px[NUM_SLOTS] = {0, 0, 0, 0};
+	int doc_w[NUM_SLOTS] = {-1, -1, -1, -1, -1};
+	int doc_px[NUM_SLOTS] = {0, 0, 0, 0, 0};
 	void dirty()
 	{
 		for (int i = 0; i < NUM_SLOTS; i++)
@@ -282,6 +286,7 @@ private:
 class ChatModel : public QAbstractListModel {
 public:
 	int filter = -1;         /* -1 todas, 0-3 una red */
+	int mask = 0xF;          /* redes que se ven (bit = plataforma) */
 	bool only_events = false;
 	QString search;
 	std::vector<std::shared_ptr<Msg>> rows;
@@ -289,6 +294,8 @@ public:
 	bool accepts(const Msg &m) const
 	{
 		if (filter >= 0 && m.m.platform != filter)
+			return false;
+		if (!(mask & (1 << m.m.platform)))
 			return false;
 		if (only_events && m.m.kind == TC_EV_CHAT && !(m.m.flags & TC_F_HIGHLIGHT))
 			return false;
@@ -531,7 +538,7 @@ public:
 	}
 	int font_px() const
 	{
-		return slot == SLOT_LIVE ? g_live_px : slot == SLOT_DOCK ? std::max(10, g_panel_px - 1) : g_panel_px;
+		return slot == SLOT_LIVE || slot == SLOT_PROMPT ? g_live_px : slot == SLOT_DOCK ? std::max(10, g_panel_px - 1) : g_panel_px;
 	}
 	void set_px(int px)
 	{
@@ -678,6 +685,91 @@ public:
 	}
 };
 
+/* ------------------------------------------------------------ lectura a pantalla completa */
+
+/* Para un monitor aparte o un prompter: solo el chat, las redes que se
+ * quieren ver y A- / A+. Esc (o la x pequena) la cierra. */
+class PrompterWindow : public QWidget {
+public:
+	ChatList *list;
+	QPushButton *net[4];
+	PrompterWindow(QWidget *owner) : QWidget(owner, Qt::Window)
+	{
+		setWindowTitle("TotalChatron · " + T("Pestana.Directo"));
+		setStyleSheet(kSheet);
+		auto *v = new QVBoxLayout(this);
+		v->setContentsMargins(10, 6, 10, 6);
+		v->setSpacing(4);
+		auto *top = new QHBoxLayout();
+		top->setSpacing(6);
+		tc_config c;
+		A->get_config(&c);
+		for (int i = 0; i < 4; i++) {
+			net[i] = new QPushButton(kNetChip[i]);
+			net[i]->setObjectName("chip");
+			net[i]->setCheckable(true);
+			net[i]->setChecked(c.prompt_mask & (1 << i));
+			net[i]->setCursor(Qt::PointingHandCursor);
+			net[i]->setToolTip(T("Panel.LecturaRedAyuda"));
+			net[i]->setStyleSheet(QString("QPushButton{color:%1;}QPushButton:checked{background:%1;color:#fff;"
+						      "border-color:%1;}")
+						      .arg(kNetColor[i]));
+			top->addWidget(net[i]);
+			connect(net[i], &QPushButton::toggled, this, [this]() { nets_changed(); });
+		}
+		top->addStretch(1);
+		top->addWidget(font_buttons(true));
+		auto *close_btn = new QPushButton("✕");
+		close_btn->setObjectName("chip");
+		close_btn->setFixedWidth(30);
+		close_btn->setToolTip(T("Panel.LecturaSalir"));
+		top->addWidget(close_btn);
+		v->addLayout(top);
+		list = new ChatList(SLOT_PROMPT, false, nullptr);
+		list->model.mask = c.prompt_mask;
+		list->refilter();
+		list->on_zoom = [](int d) { change_font(true, d); };
+		list->setFrameShape(QFrame::NoFrame);
+		list->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); /* solo el chat (la rueda sigue valiendo) */
+		v->addWidget(list, 1);
+		connect(close_btn, &QPushButton::clicked, this, [this]() { close(); });
+		auto *esc = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+		connect(esc, &QShortcut::activated, this, [this]() { close(); });
+	}
+	/* abre a pantalla completa en esa pantalla */
+	void show_on(QScreen *scr)
+	{
+		if (isFullScreen())
+			showNormal();
+		if (scr) {
+			if (!windowHandle())
+				create();
+			windowHandle()->setScreen(scr);
+			setGeometry(scr->geometry());
+		}
+		showFullScreen();
+		raise();
+		activateWindow();
+		list->scrollToBottom();
+		list->follow = true;
+	}
+
+private:
+	void nets_changed()
+	{
+		int mask = 0;
+		for (int i = 0; i < 4; i++)
+			if (net[i]->isChecked())
+				mask |= 1 << i;
+		list->model.mask = mask;
+		list->refilter();
+		tc_config c;
+		A->get_config(&c);
+		c.prompt_mask = mask;
+		A->set_config(&c);
+	}
+};
+
 /* ------------------------------------------------------------ ventana */
 
 class PanelWindow : public QWidget {
@@ -773,6 +865,8 @@ public:
 		/* pruebas automaticas (capturas de la guia) */
 		if (const char *t = getenv("TOTALCHATRON_PESTANA"))
 			tabs->setCurrentIndex(atoi(t));
+		if (getenv("TOTALCHATRON_LECTURA")) /* lectura a pantalla completa */
+			QTimer::singleShot(1500, this, [this]() { open_prompter(screen()); });
 		if (getenv("TOTALCHATRON_SELECCIONAR"))
 			QTimer::singleShot(4000, this, [this]() {
 				int n = list->model.rowCount();
@@ -784,6 +878,7 @@ public:
 private:
 	QTabWidget *tabs;
 	ChatList *live_list = nullptr;
+	PrompterWindow *prompter = nullptr;
 	QHBoxLayout *status_box;
 	QPushButton *voice_btn, *pause_btn;
 	FilterBar *filters;
@@ -1395,18 +1490,33 @@ private:
 			live_list->follow = true;
 			live_list->on_follow_changed();
 		});
-		connect(full, &QPushButton::clicked, this, [this]() {
-			if (isFullScreen())
-				showNormal();
-			else
-				showFullScreen();
-		});
-		auto *esc = new QShortcut(QKeySequence(Qt::Key_Escape), w);
-		connect(esc, &QShortcut::activated, this, [this]() {
-			if (isFullScreen())
-				showNormal();
+		connect(full, &QPushButton::clicked, this, [this, full]() {
+			auto screens = QGuiApplication::screens();
+			if (screens.size() < 2) {
+				open_prompter(screen());
+				return;
+			}
+			/* varios monitores: se elige en cual (p. ej. el del prompter) */
+			QMenu menu(this);
+			for (int i = 0; i < screens.size(); i++) {
+				QScreen *sc = screens[i];
+				QString name = QString(T("Panel.Pantalla")).arg(i + 1) +
+					       QString(" · %1×%2").arg(sc->geometry().width()).arg(sc->geometry().height());
+				if (sc == QGuiApplication::primaryScreen())
+					name += " · " + T("Panel.PantallaPrincipal");
+				QAction *a = menu.addAction(name);
+				connect(a, &QAction::triggered, this, [this, sc]() { open_prompter(sc); });
+			}
+			menu.exec(full->mapToGlobal(QPoint(0, full->height())));
 		});
 		return w;
+	}
+
+	void open_prompter(QScreen *scr)
+	{
+		if (!prompter)
+			prompter = new PrompterWindow(this);
+		prompter->show_on(scr);
 	}
 
 	QWidget *build_history()
