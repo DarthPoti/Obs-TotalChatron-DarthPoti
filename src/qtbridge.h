@@ -17,6 +17,8 @@ struct tc_qt_fns {
 	ct_codepoti_menu_remove_fn menu_remove;
 	tc_panel_show_fn panel_show;
 	tc_panel_close_fn panel_close;
+	tc_panel_state_fn panel_state;
+	tc_panel_restore_fn panel_restore;
 	tc_dock_create_fn dock_create;
 };
 
@@ -28,6 +30,8 @@ const struct tc_qt_fns *tc_qt(void);
 
 /* Abre la ventana del panel (hilo de la interfaz). false si no hay Qt. */
 bool tc_qt_panel_show(void);
+/* La pone plugin-main.c: guarda si la ventana quedo abierta al cerrar OBS */
+void tc_panel_remember(bool open, const char *geom);
 /* Paneles › TotalChatron (una vez, hilo de la interfaz) */
 void tc_qt_dock_add(void);
 /* Herramientas › CodePoti › TotalChatron › text (o Herramientas › flat sin Qt) */

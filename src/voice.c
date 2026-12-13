@@ -203,6 +203,8 @@ static void find_voices(void)
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <poll.h>
+#include <errno.h>
 
 extern char **environ;
 
@@ -313,17 +315,68 @@ static void engine_free(void)
 {
 }
 
-/* Lee la salida de una orden linea a linea (hilo de la voz) */
+/* Lee la salida de una orden linea a linea (hilo de la voz). Con limite de
+ * tiempo y atenta al cierre de OBS: si speech-dispatcher se queda colgado,
+ * "spd-say -L" no termina nunca y OBS no podria cerrarse. */
 static void read_lines(const char *cmd, void (*line_cb)(char *line, const char *lang), const char *lang)
 {
-	FILE *f = popen(cmd, "r");
-	char line[512];
-	while (f && fgets(line, sizeof(line), f)) {
-		line[strcspn(line, "\r\n")] = 0;
-		line_cb(line, lang);
+	int fds[2];
+	if (pipe(fds) != 0)
+		return;
+	posix_spawn_file_actions_t fa;
+	posix_spawn_file_actions_init(&fa);
+	posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
+	posix_spawn_file_actions_addclose(&fa, fds[0]);
+	posix_spawn_file_actions_addclose(&fa, fds[1]);
+	const char *argv[] = {"sh", "-c", cmd, NULL};
+	pid_t pid;
+	bool ok = posix_spawnp(&pid, "/bin/sh", &fa, NULL, (char *const *)argv, environ) == 0;
+	posix_spawn_file_actions_destroy(&fa);
+	close(fds[1]);
+	if (!ok) {
+		close(fds[0]);
+		return;
 	}
-	if (f)
-		pclose(f);
+	child = pid;
+	char buf[8192];
+	size_t len = 0;
+	uint64_t end = os_gettime_ns() + 5000000000ULL; /* 5 s */
+	for (;;) {
+		if (os_atomic_load_long(&quit) || os_gettime_ns() > end) {
+			kill(pid, SIGKILL);
+			break;
+		}
+		struct pollfd pf = {fds[0], POLLIN, 0};
+		int r = poll(&pf, 1, 200);
+		if (r < 0 && errno != EINTR)
+			break;
+		if (r <= 0)
+			continue;
+		ssize_t n = read(fds[0], buf + len, sizeof(buf) - 1 - len);
+		if (n <= 0)
+			break;
+		len += (size_t)n;
+		buf[len] = 0;
+		char *start = buf, *nl;
+		while ((nl = strchr(start, '\n'))) {
+			*nl = 0;
+			start[strcspn(start, "\r")] = 0;
+			line_cb(start, lang);
+			start = nl + 1;
+		}
+		len = strlen(start);
+		memmove(buf, start, len + 1);
+		if (len == sizeof(buf) - 1)
+			len = 0; /* linea demasiado larga: fuera */
+	}
+	if (len && !os_atomic_load_long(&quit)) {
+		buf[strcspn(buf, "\r")] = 0;
+		line_cb(buf, lang);
+	}
+	close(fds[0]);
+	int st;
+	waitpid(pid, &st, 0);
+	child = 0;
 }
 
 static void rtrim(char *s, char *end)
@@ -484,6 +537,12 @@ void tc_voice_shutdown(void)
 #ifndef _WIN32
 	if (child > 0)
 		kill(child, SIGTERM); /* corta la frase en curso */
+	/* si la orden no hace caso (speech-dispatcher colgado), a la fuerza:
+	 * OBS nunca se queda esperando al cerrar */
+	for (int i = 0; i < 20 && child > 0; i++)
+		os_sleep_ms(100);
+	if (child > 0)
+		kill(child, SIGKILL);
 #endif
 	pthread_join(th, NULL);
 	running = false;

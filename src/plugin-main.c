@@ -26,6 +26,7 @@
 #include "guide.h"
 #include "updater.h"
 #include "qtbridge.h"
+#include "ui-core.h"
 #include "version.h"
 
 OBS_DECLARE_MODULE()
@@ -172,27 +173,63 @@ static void test_open(enum obs_frontend_event ev, void *data)
 		open_panel(data);
 }
 
-/* La ventana del panel se abre sola la primera vez (la guia sale encima).
- * El panel acoplable queda oculto: se activa en Paneles › TotalChatron. */
+static obs_data_t *state_load(char **path)
+{
+	*path = obs_module_config_path("estado.json");
+	if (!*path)
+		return NULL;
+	obs_data_t *st = obs_data_create_from_json_file_safe(*path, "bak");
+	return st ? st : obs_data_create();
+}
+
+static void state_save(obs_data_t *st, const char *path)
+{
+	char *dir = obs_module_config_path("");
+	if (dir) {
+		os_mkdirs(dir);
+		bfree(dir);
+	}
+	obs_data_save_json_safe(st, path, "tmp", "bak");
+}
+
+/* Al cerrar OBS: si la ventana estaba abierta, se vuelve a abrir la proxima vez */
+void tc_panel_remember(bool open, const char *geom)
+{
+	char *p = NULL;
+	obs_data_t *st = state_load(&p);
+	if (st) {
+		obs_data_set_bool(st, "ventana_abierta", open);
+		if (geom && *geom)
+			obs_data_set_string(st, "ventana_posicion", geom);
+		state_save(st, p);
+		obs_data_release(st);
+	}
+	bfree(p);
+}
+
+/* La ventana del panel se abre sola la primera vez (la guia sale encima) y
+ * cada vez que OBS se cerro con ella abierta, donde estaba.
+ * El panel acoplable lo guarda OBS: Paneles › TotalChatron. */
 static void first_open(enum obs_frontend_event ev, void *data)
 {
 	if (ev != OBS_FRONTEND_EVENT_FINISHED_LOADING)
 		return;
-	char *p = obs_module_config_path("estado.json");
-	if (!p)
+	char *p = NULL;
+	obs_data_t *st = state_load(&p);
+	if (!st) {
+		bfree(p);
 		return;
-	obs_data_t *st = obs_data_create_from_json_file_safe(p, "bak");
-	if (!st)
-		st = obs_data_create();
+	}
 	if (!obs_data_get_bool(st, "panel_abierto")) {
 		obs_data_set_bool(st, "panel_abierto", true);
-		char *dir = obs_module_config_path("");
-		if (dir) {
-			os_mkdirs(dir);
-			bfree(dir);
-		}
-		obs_data_save_json_safe(st, p, "tmp", "bak");
+		state_save(st, p);
 		open_panel(data);
+	} else if (obs_data_get_bool(st, "ventana_abierta")) {
+		const struct tc_qt_fns *q = tc_qt();
+		if (q->panel_restore)
+			q->panel_restore(TC_UI_ABI, tc_core_api_get(), obs_data_get_string(st, "ventana_posicion"));
+		else
+			open_panel(data);
 	}
 	obs_data_release(st);
 	bfree(p);

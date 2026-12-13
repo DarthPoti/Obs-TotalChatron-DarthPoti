@@ -233,6 +233,30 @@ static void slot_status(int si, const tc_msg_t *m)
 	pthread_mutex_unlock(&mtx);
 }
 
+/* Mensajes ya recibidos (por id de la red): una reconexion o una red que
+ * manda lo mismo dos veces no lo duplica. Con el candado cogido. */
+#define SEEN_MAX 512
+static uint64_t seen_ids[SEEN_MAX];
+static int seen_pos;
+
+static bool seen_locked(const tc_msg_t *m)
+{
+	if (!m->id || !*m->id || (m->flags & (TC_F_TEST | TC_F_HIGHLIGHT)))
+		return false;
+	uint64_t h = 1469598103934665603ULL ^ (uint64_t)(m->platform + 1);
+	for (const char *p = m->id; *p; p++)
+		h = (h ^ (uint8_t)*p) * 1099511628211ULL;
+	h = (h ^ (uint8_t)m->kind) * 1099511628211ULL;
+	if (!h)
+		h = 1;
+	for (int i = 0; i < SEEN_MAX; i++)
+		if (seen_ids[i] == h)
+			return true;
+	seen_ids[seen_pos] = h;
+	seen_pos = (seen_pos + 1) % SEEN_MAX;
+	return false;
+}
+
 void tc_hub_push(const tc_msg_t *m)
 {
 	if (!m || m->platform < 0 || m->platform >= TC_PLATFORM_COUNT)
@@ -279,6 +303,10 @@ void tc_hub_push(const tc_msg_t *m)
 
 	bool show, speak, is_paused;
 	pthread_mutex_lock(&mtx);
+	if (seen_locked(m)) {
+		pthread_mutex_unlock(&mtx);
+		return;
+	}
 	u.filtered = filtered(m, user_low);
 	u.seq = next_seq++;
 	int at = (int)(u.seq % HIST_MAX);

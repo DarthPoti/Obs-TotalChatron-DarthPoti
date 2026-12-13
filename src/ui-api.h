@@ -104,6 +104,13 @@ typedef void *(*tc_dock_create_fn)(int abi, const struct tc_core_api *api);
 /* Al cerrar OBS */
 TC_PANEL_API void tc_panel_close(void);
 typedef void (*tc_panel_close_fn)(void);
+/* Al cerrar OBS, antes de tc_panel_close: 1 si la ventana estaba abierta;
+ * deja en geom su posicion y tamano (texto, base64) para la proxima vez */
+TC_PANEL_API int tc_panel_state(char *geom, size_t n);
+typedef int (*tc_panel_state_fn)(char *geom, size_t n);
+/* Al abrir OBS: abre la ventana donde estaba (geom de tc_panel_state o "") */
+TC_PANEL_API int tc_panel_restore(int abi, const struct tc_core_api *api, const char *geom);
+typedef int (*tc_panel_restore_fn)(int abi, const struct tc_core_api *api, const char *geom);
 
 #ifdef __cplusplus
 }

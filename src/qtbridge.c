@@ -53,6 +53,8 @@ void tc_qt_init(void)
 			LOAD(menu_remove, ct_codepoti_menu_remove_fn, "ct_codepoti_menu_remove");
 			LOAD(panel_show, tc_panel_show_fn, "tc_panel_show");
 			LOAD(panel_close, tc_panel_close_fn, "tc_panel_close");
+			LOAD(panel_state, tc_panel_state_fn, "tc_panel_state");
+			LOAD(panel_restore, tc_panel_restore_fn, "tc_panel_restore");
 			LOAD(dock_create, tc_dock_create_fn, "tc_dock_create");
 		}
 	}
@@ -74,6 +76,8 @@ void tc_qt_init(void)
 	fns.menu_remove = ct_codepoti_menu_remove;
 	fns.panel_show = tc_panel_show;
 	fns.panel_close = tc_panel_close;
+	fns.panel_state = tc_panel_state;
+	fns.panel_restore = tc_panel_restore;
 	fns.dock_create = tc_dock_create;
 }
 #endif
@@ -111,6 +115,11 @@ static void on_exit_event(enum obs_frontend_event ev, void *data)
 	if (ev != OBS_FRONTEND_EVENT_EXIT)
 		return;
 	void *mw = obs_frontend_get_main_window();
+	if (fns.panel_state) {
+		char geom[512] = "";
+		int open = fns.panel_state(geom, sizeof(geom));
+		tc_panel_remember(open != 0, geom);
+	}
 	if (fns.panel_close)
 		fns.panel_close();
 	if (fns.menu_remove && mw)

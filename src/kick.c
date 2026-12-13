@@ -14,6 +14,7 @@
 #include <util/dstr.h>
 #include <util/platform.h>
 #include <string.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <ctype.h>
@@ -223,6 +224,26 @@ static bool kick_guest(char **url, char **token, char *err, size_t errlen)
 	return true;
 }
 
+/* Avisos ya vistos (el mismo evento llega por los dos canales): huella de
+ * evento + datos, ultimos 64. Cada canal de Kick tiene su hilo: va por hilo. */
+static bool kick_seen(const char *ev, const char *data)
+{
+	static _Thread_local uint64_t ring[64];
+	static _Thread_local int pos;
+	uint64_t h = 1469598103934665603ULL;
+	for (const char *p = ev; *p; p++)
+		h = (h ^ (uint8_t)*p) * 1099511628211ULL;
+	h = (h ^ '|') * 1099511628211ULL;
+	for (const char *p = data; *p; p++)
+		h = (h ^ (uint8_t)*p) * 1099511628211ULL;
+	for (int i = 0; i < 64; i++)
+		if (ring[i] == h)
+			return true;
+	ring[pos] = h;
+	pos = (pos + 1) % 64;
+	return false;
+}
+
 static void kick_handle_frame(tc_conn_t *c, tc_ws_t *ws, long long room, const char *json, bool *connected)
 {
 	if (!strcmp(json, "{}")) { /* ping del servidor */
@@ -250,8 +271,15 @@ static void kick_handle_frame(tc_conn_t *c, tc_ws_t *ws, long long room, const c
 	} else if (push) {
 		obs_data_t *pub = obs_data_get_obj(push, "pub");
 		obs_data_t *pd = pub ? obs_data_get_obj(pub, "data") : NULL;
-		if (pd)
-			handle_event(c, obs_data_get_string(pd, "event"), obs_data_get_string(pd, "data"));
+		/* Kick manda lo mismo por los dos canales (chatrooms.N.v2 y el antiguo
+		 * chatroom_N): los mensajes de chat solo se cogen del primero y el
+		 * resto de avisos, una sola vez */
+		const char *chan = obs_data_get_string(push, "channel");
+		const char *ev = pd ? obs_data_get_string(pd, "event") : "";
+		const char *evd = pd ? obs_data_get_string(pd, "data") : "";
+		bool v2 = strstr(chan, ".v2") != NULL;
+		if (pd && (strstr(ev, "ChatMessageEvent") ? v2 : !kick_seen(ev, evd)))
+			handle_event(c, ev, evd);
 		obs_data_release(pd);
 		obs_data_release(pub);
 	}

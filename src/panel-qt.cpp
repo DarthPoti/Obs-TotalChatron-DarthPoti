@@ -693,8 +693,10 @@ class PrompterWindow : public QWidget {
 public:
 	ChatList *list;
 	QPushButton *net[4];
-	PrompterWindow(QWidget *owner) : QWidget(owner, Qt::Window)
+	/* ventana suelta (sin padre): no se minimiza ni se cierra con el panel */
+	PrompterWindow() : QWidget(nullptr, Qt::Window)
 	{
+		setAttribute(Qt::WA_DeleteOnClose, false);
 		setWindowTitle("TotalChatron · " + T("Pestana.Directo"));
 		setStyleSheet(kSheet);
 		auto *v = new QVBoxLayout(this);
@@ -771,6 +773,8 @@ private:
 };
 
 /* ------------------------------------------------------------ ventana */
+
+QPointer<PrompterWindow> g_prompter; /* una sola, aunque se cierre el panel */
 
 class PanelWindow : public QWidget {
 public:
@@ -866,7 +870,12 @@ public:
 		if (const char *t = getenv("TOTALCHATRON_PESTANA"))
 			tabs->setCurrentIndex(atoi(t));
 		if (getenv("TOTALCHATRON_LECTURA")) /* lectura a pantalla completa */
-			QTimer::singleShot(1500, this, [this]() { open_prompter(screen()); });
+			QTimer::singleShot(1500, this, [this]() {
+				open_prompter(screen());
+				/* =ocultar: se cierra el panel y la lectura debe seguir */
+				if (!strcmp(getenv("TOTALCHATRON_LECTURA"), "ocultar"))
+					QTimer::singleShot(1500, this, [this]() { hide(); });
+			});
 		if (getenv("TOTALCHATRON_SELECCIONAR"))
 			QTimer::singleShot(4000, this, [this]() {
 				int n = list->model.rowCount();
@@ -878,7 +887,6 @@ public:
 private:
 	QTabWidget *tabs;
 	ChatList *live_list = nullptr;
-	PrompterWindow *prompter = nullptr;
 	QHBoxLayout *status_box;
 	QPushButton *voice_btn, *pause_btn;
 	FilterBar *filters;
@@ -1514,9 +1522,9 @@ private:
 
 	void open_prompter(QScreen *scr)
 	{
-		if (!prompter)
-			prompter = new PrompterWindow(this);
-		prompter->show_on(scr);
+		if (!g_prompter)
+			g_prompter = new PrompterWindow();
+		g_prompter->show_on(scr);
 	}
 
 	QWidget *build_history()
@@ -1911,9 +1919,44 @@ extern "C" TC_PANEL_API void *tc_dock_create(int abi, const struct tc_core_api *
 	return new Dock();
 }
 
+extern "C" TC_PANEL_API int tc_panel_state(char *geom, size_t n)
+{
+	if (geom && n)
+		geom[0] = 0;
+	if (!g_window)
+		return 0;
+	/* minimizada tambien cuenta como abierta */
+	bool open = g_window->isVisible();
+	if (open && geom && n) {
+		QByteArray b = g_window->saveGeometry().toBase64();
+		if ((size_t)b.size() < n)
+			memcpy(geom, b.constData(), (size_t)b.size() + 1);
+	}
+	return open ? 1 : 0;
+}
+
+extern "C" TC_PANEL_API int tc_panel_restore(int abi, const struct tc_core_api *api, const char *geom)
+{
+	if (abi != TC_UI_ABI || !api || api->abi != TC_UI_ABI || !qApp)
+		return 0;
+	A = api;
+	if (!g_window) {
+		g_window = new PanelWindow();
+		if (geom && *geom) {
+			/* restoreGeometry ya la saca de una pantalla que no este */
+			g_window->restoreGeometry(QByteArray::fromBase64(QByteArray(geom)));
+		}
+	}
+	return tc_panel_show(abi, api);
+}
+
 extern "C" TC_PANEL_API void tc_panel_close(void)
 {
 	Store::get()->stop();
+	if (g_prompter) {
+		g_prompter->hide();
+		delete g_prompter.data();
+	}
 	if (g_window) {
 		g_window->hide();
 		delete g_window.data();
