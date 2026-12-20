@@ -1,5 +1,9 @@
 # Historial de TotalChatron by DarthPoti
 
+## 1.0.0-beta.2
+- Guía: paso nuevo «Starvios: con tu usuario», con captura, que explica cómo añadirlo solo con el usuario y cómo crear la clave opcional para los follows.
+- Portada y guía con Starvios entre las redes.
+
 ## 1.0.0-beta.1
 - Nueva red: **Starvios**, sin cuenta: chat con emotes e insignias, subs, raids, Starvies y espectadores. Con la clave `stv_` de tu app (opcional, botón «Crear clave») salen también los follows y queda la API oficial de respaldo.
 - Primera versión: chat de Twitch, Kick, YouTube y TikTok juntos, sin cuentas ni fuentes de navegador.

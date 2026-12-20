@@ -60,7 +60,7 @@ im.paste(ic.resize((300, 300), Image.LANCZOS), (110, 150), ic.resize((300, 300),
 name(d, (460, 190), 96)
 fm = ImageFont.truetype(MONO, 28)
 d.text((466, 345), 'MULTICHAT NATIVO PARA OBS', font=fm, fill=GREY)
-d.text((466, 385), 'TWITCH · KICK · YOUTUBE · TIKTOK', font=fm, fill=GREY)
+d.text((466, 385), 'TWITCH · KICK · YOUTUBE · TIKTOK · STARVIOS', font=fm, fill=GREY)
 d.text((466, 435), 'by DarthPoti', font=ImageFont.truetype(MONO, 38), fill=LIGHT)
 d.rectangle((0, H - 10, W // 2, H), fill=RED); d.rectangle((W // 2, H - 10, W, H), fill=BLUE)
 im.save(f'{OUT}/totalchatron-social-1280x640.png')
