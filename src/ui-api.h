@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define TC_UI_ABI 1
+#define TC_UI_ABI 2
 #define TC_UI_MAX_EMOTES 8
 
 struct tc_ui_emote {
@@ -61,7 +61,7 @@ struct tc_core_api {
 	/* mensajes nuevos desde seq (exclusivo), del mas viejo al mas nuevo */
 	int (*messages_since)(uint64_t seq, struct tc_ui_msg *out, int max);
 	int (*status)(struct tc_ui_status *out, int max);
-	void (*counts)(int out[4]);
+	void (*counts)(int out[5]); /* por red (tc_platform_t) */
 	/* acciones */
 	void (*set_paused)(bool paused);
 	bool (*paused)(void);

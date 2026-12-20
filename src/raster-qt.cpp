@@ -40,8 +40,8 @@
 namespace {
 
 const QColor net_color[TC_PLATFORM_COUNT] = {QColor(0x8b, 0x6f, 0xd6), QColor(0x53, 0xb2, 0x5d), QColor(0xd6, 0x52, 0x52),
-					     QColor(0x4f, 0xc1, 0xbb)};
-const char *net_chip[TC_PLATFORM_COUNT] = {"TW", "KK", "YT", "TT"};
+					     QColor(0x4f, 0xc1, 0xbb), QColor(0xe0, 0x7b, 0xc8)};
+const char *net_chip[TC_PLATFORM_COUNT] = {"TW", "KK", "YT", "TT", "SV"};
 
 QColor mix(const QColor &a, const QColor &b, double k) /* k = cuanto de b */
 {
@@ -1173,7 +1173,7 @@ extern "C" TC_UI_API int tc_raster_viewers(int abi, const struct tc_raster_viewe
 	const double pad_x = 14 * s, h = std::ceil(px * 2.2), chip_w = px * 1.45, chip_h = px * 1.0, gap = 9 * s;
 	const double dot = px * 0.42;
 	double w = pad_x + dot + 7 * s + ml.horizontalAdvance(label) + 8 * s + mb.horizontalAdvance(total);
-	for (int i = 0; i < 4; i++)
+	for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 		if (in->per[i] != -1)
 			w += 2 * gap + chip_w + 6 * s + mn.horizontalAdvance(num(in->per[i]));
 	w += pad_x;
@@ -1210,7 +1210,7 @@ extern "C" TC_UI_API int tc_raster_viewers(int abi, const struct tc_raster_viewe
 	p.setPen(text);
 	p.drawText(QRectF(x, r.top(), mb.horizontalAdvance(total) + 2, r.height() - 2 * s), Qt::AlignVCenter | Qt::AlignLeft, total);
 	x += mb.horizontalAdvance(total);
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < TC_PLATFORM_COUNT; i++) {
 		if (in->per[i] == -1)
 			continue;
 		x += gap;

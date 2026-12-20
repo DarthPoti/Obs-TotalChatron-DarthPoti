@@ -10,7 +10,7 @@
 
 void tc_hub_init(void);
 /* Espectadores por red (-1 = no se sabe) y total (-1 si ninguno) */
-long long tc_hub_viewers(long long out[4]);     /* carga ajustes y conecta */
+long long tc_hub_viewers(long long out[TC_PLATFORM_COUNT]);     /* carga ajustes y conecta */
 void tc_hub_shutdown(void);
 void tc_hub_apply_config(void); /* tras cambiar ajustes: reconecta lo que cambie */
 /* Entrada comun de todos los mensajes (conectores, pruebas, demo) */
@@ -18,7 +18,7 @@ void tc_hub_push(const tc_msg_t *m);
 
 int tc_hub_messages_since(uint64_t seq, struct tc_ui_msg *out, int max);
 int tc_hub_status(struct tc_ui_status *out, int max);
-void tc_hub_counts(int out[4]);
+void tc_hub_counts(int out[TC_PLATFORM_COUNT]);
 void tc_hub_set_paused(bool paused);
 bool tc_hub_paused(void);
 void tc_hub_clear(void);

@@ -18,6 +18,8 @@ const char *tc_platform_name(tc_platform_t p)
 		return "YouTube";
 	case TC_TIKTOK:
 		return "TikTok";
+	case TC_STARVIOS:
+		return "Starvios";
 	default:
 		return "?";
 	}
@@ -75,6 +77,7 @@ static void conn_release(tc_conn_t *c)
 	if (os_atomic_dec_long(&c->refs) == 0) {
 		pthread_mutex_destroy(&c->mtx);
 		bfree(c->channel);
+		bfree(c->key);
 		bfree(c);
 	}
 }
@@ -145,6 +148,9 @@ static void *conn_thread(void *arg)
 	case TC_TIKTOK:
 		tc_run_tiktok(c);
 		break;
+	case TC_STARVIOS:
+		tc_run_starvios(c);
+		break;
 	default:
 		break;
 	}
@@ -152,11 +158,12 @@ static void *conn_thread(void *arg)
 	return NULL;
 }
 
-tc_conn_t *tc_conn_start(tc_platform_t p, const char *channel, tc_msg_cb cb, void *data)
+tc_conn_t *tc_conn_start(tc_platform_t p, const char *channel, const char *key, tc_msg_cb cb, void *data)
 {
 	tc_conn_t *c = bzalloc(sizeof(*c));
 	c->platform = p;
 	c->channel = bstrdup(channel);
+	c->key = key && *key ? bstrdup(key) : NULL;
 	c->cb = cb;
 	c->data = data;
 	c->refs = 2; /* quien lo arranca + el hilo */

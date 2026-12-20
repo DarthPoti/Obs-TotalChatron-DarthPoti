@@ -55,16 +55,17 @@ static void on_msg(void *data, const tc_msg_t *m)
 int main(int argc, char **argv)
 {
 	if (argc < 3) {
-		fprintf(stderr, "uso: chat_cli <twitch|kick|youtube|tiktok> <canal> [segundos] [--quiet]\n");
+		fprintf(stderr, "uso: chat_cli <twitch|kick|youtube|tiktok|starvios> <canal> [segundos] [--quiet]\n"
+				"(Starvios: clave en la variable STARVIOS_KEY)\n");
 		return 2;
 	}
 	tc_platform_t p = !strcmp(argv[1], "twitch") ? TC_TWITCH : !strcmp(argv[1], "kick") ? TC_KICK
-		: !strcmp(argv[1], "youtube") ? TC_YOUTUBE : TC_TIKTOK;
+		: !strcmp(argv[1], "youtube") ? TC_YOUTUBE : !strcmp(argv[1], "starvios") ? TC_STARVIOS : TC_TIKTOK;
 	int secs = argc > 3 ? atoi(argv[3]) : 30;
 	quiet = argc > 4 && !strcmp(argv[4], "--quiet");
 	curl_global_init(CURL_GLOBAL_DEFAULT);
 	t0 = os_gettime_ns();
-	tc_conn_t *c = tc_conn_start(p, argv[2], on_msg, NULL);
+	tc_conn_t *c = tc_conn_start(p, argv[2], getenv("STARVIOS_KEY"), on_msg, NULL);
 	os_sleep_ms((uint32_t)secs * 1000);
 	uint64_t ts = os_gettime_ns();
 	tc_conn_stop(c);

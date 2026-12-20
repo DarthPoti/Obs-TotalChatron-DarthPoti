@@ -15,6 +15,7 @@ struct tc_channel_cfg {
 	int platform; /* tc_platform_t */
 	char channel[128];
 	bool enabled;
+	char key[128]; /* clave de la API de la red (Starvios: stv_...); vacia si no hace falta */
 };
 
 enum tc_voice_mode { TC_VOICE_ALL = 0, TC_VOICE_EVENTS, TC_VOICE_MODS_SUBS };
@@ -30,7 +31,7 @@ struct tc_config {
 	int font_px;         /* 12-40 */
 	int max_msgs;        /* 1-30 */
 	bool show_events;    /* subs, regalos, raids... */
-	bool show_platform[4];
+	bool show_platform[5]; /* tc_platform_t */
 	/* voz */
 	bool voice_on;
 	int voice_mode;   /* tc_voice_mode */

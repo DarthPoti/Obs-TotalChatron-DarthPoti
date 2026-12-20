@@ -9,6 +9,7 @@
 struct tc_conn {
 	tc_platform_t platform;
 	char *channel;
+	char *key; /* clave de la API (Starvios) o NULL */
 	tc_msg_cb cb;
 	void *data;
 	volatile long stop;
@@ -35,6 +36,7 @@ void tc_run_twitch(tc_conn_t *c);
 void tc_run_kick(tc_conn_t *c);
 void tc_run_youtube(tc_conn_t *c);
 void tc_run_tiktok(tc_conn_t *c);
+void tc_run_starvios(tc_conn_t *c);
 
 /* Utilidades */
 char *tc_strndup(const char *s, size_t n);

@@ -385,7 +385,7 @@ static void redraw_recent(struct tc_chat_source *s)
 /* Barra de espectadores: se vuelve a dibujar solo si cambian las cifras o
  * el estilo (se mira cada segundo; los conectores las traen cada minuto) */
 struct hdr_state {
-	long long total, per[4];
+	long long total, per[TC_PLATFORM_COUNT];
 	struct tc_style st;
 	bool on;
 	uint64_t next;
@@ -414,7 +414,7 @@ static void header_update(struct tc_chat_source *s, struct hdr_state *h)
 		h->on = false;
 		return;
 	}
-	long long per[4];
+	long long per[TC_PLATFORM_COUNT];
 	long long total = tc_hub_viewers(per);
 	if (h->on && !style_changed && total == h->total && !memcmp(per, h->per, sizeof(per)))
 		return;
@@ -434,11 +434,11 @@ static void header_update(struct tc_chat_source *s, struct hdr_state *h)
 	 * se usan no salen (-1) */
 	struct tc_config cfg;
 	tc_config_get(&cfg);
-	bool any[4] = {0};
+	bool any[TC_PLATFORM_COUNT] = {0};
 	for (int i = 0; i < cfg.num_ch; i++)
-		if (cfg.ch[i].enabled && cfg.ch[i].platform >= 0 && cfg.ch[i].platform < 4)
+		if (cfg.ch[i].enabled && cfg.ch[i].platform >= 0 && cfg.ch[i].platform < TC_PLATFORM_COUNT)
 			any[cfg.ch[i].platform] = true;
-	for (int i = 0; i < 4; i++)
+	for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 		in.per[i] = per[i] >= 0 ? per[i] : any[i] ? -2 : -1;
 	struct tc_raster_out out = {0};
 	if (!qt->raster_viewers(TC_RASTER_ABI, &in, &out) || !out.rgba) {

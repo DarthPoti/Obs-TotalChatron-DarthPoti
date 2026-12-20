@@ -81,9 +81,9 @@ void copy_to(char *dst, size_t n, const QString &s)
 
 /* ------------------------------------------------------------ estilo comun */
 
-const char *kNetColor[4] = {"#8b6fd6", "#53b25d", "#d65252", "#4fc1bb"};
-const char *kNetChip[4] = {"TW", "KK", "YT", "TT"};
-const char *kNetName[4] = {"Twitch", "Kick", "YouTube", "TikTok"};
+const char *kNetColor[TC_PLATFORM_COUNT] = {"#8b6fd6", "#53b25d", "#d65252", "#4fc1bb", "#e07bc8"};
+const char *kNetChip[TC_PLATFORM_COUNT] = {"TW", "KK", "YT", "TT", "SV"};
+const char *kNetName[TC_PLATFORM_COUNT] = {"Twitch", "Kick", "YouTube", "TikTok", "Starvios"};
 
 const char *kSheet =
 	"QWidget{background:#11161d;color:#e6ebf0;font-size:13px;}"
@@ -286,7 +286,7 @@ private:
 class ChatModel : public QAbstractListModel {
 public:
 	int filter = -1;         /* -1 todas, 0-3 una red */
-	int mask = 0xF;          /* redes que se ven (bit = plataforma) */
+	int mask = (1 << TC_PLATFORM_COUNT) - 1; /* redes que se ven (bit = plataforma) */
 	bool only_events = false;
 	QString search;
 	std::vector<std::shared_ptr<Msg>> rows;
@@ -641,10 +641,10 @@ QFrame *card()
 	return f;
 }
 
-/* Botones de filtro por red con contador: Todas TW KK YT TT Eventos */
+/* Botones de filtro por red con contador: Todas TW KK YT TT SV Eventos */
 class FilterBar : public QWidget {
 public:
-	QPushButton *btn[6];
+	QPushButton *btn[TC_PLATFORM_COUNT + 2];
 	std::function<void(int filter, bool events)> changed;
 	bool counters;
 	FilterBar(bool with_counters, QWidget *parent = nullptr) : QWidget(parent), counters(with_counters)
@@ -653,14 +653,14 @@ public:
 		h->setContentsMargins(0, 0, 0, 0);
 		h->setSpacing(6);
 		auto *g = new QButtonGroup(this);
-		for (int i = 0; i < 6; i++) {
+		for (int i = 0; i < TC_PLATFORM_COUNT + 2; i++) {
 			btn[i] = new QPushButton();
 			btn[i]->setObjectName("chip");
 			btn[i]->setCheckable(true);
 			btn[i]->setCursor(Qt::PointingHandCursor);
 			g->addButton(btn[i], i);
 			h->addWidget(btn[i]);
-			if (i >= 1 && i <= 4)
+			if (i >= 1 && i <= TC_PLATFORM_COUNT)
 				btn[i]->setStyleSheet(QString("QPushButton{color:%1;}QPushButton:checked{background:%1;color:#fff;"
 							      "border-color:%1;}")
 							      .arg(kNetColor[i - 1]));
@@ -669,19 +669,19 @@ public:
 		btn[0]->setChecked(true);
 		connect(g, &QButtonGroup::idClicked, this, [this](int id) {
 			if (changed)
-				changed(id >= 1 && id <= 4 ? id - 1 : -1, id == 5);
+				changed(id >= 1 && id <= TC_PLATFORM_COUNT ? id - 1 : -1, id == TC_PLATFORM_COUNT + 1);
 		});
 		update_counts();
 	}
 	void update_counts()
 	{
-		int c[4] = {0, 0, 0, 0};
+		int c[TC_PLATFORM_COUNT] = {0};
 		if (counters)
 			A->counts(c);
 		btn[0]->setText(T("Panel.Todas"));
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 			btn[i + 1]->setText(counters ? QString("%1 %2").arg(kNetChip[i]).arg(c[i]) : kNetChip[i]);
-		btn[5]->setText(T("Panel.SoloEventos"));
+		btn[TC_PLATFORM_COUNT + 1]->setText(T("Panel.SoloEventos"));
 	}
 };
 
@@ -692,7 +692,7 @@ public:
 class PrompterWindow : public QWidget {
 public:
 	ChatList *list;
-	QPushButton *net[4];
+	QPushButton *net[TC_PLATFORM_COUNT];
 	QLabel *total;
 	/* ventana suelta (sin padre): no se minimiza ni se cierra con el panel */
 	PrompterWindow() : QWidget(nullptr, Qt::Window)
@@ -711,7 +711,7 @@ public:
 		total->setToolTip(T("Panel.EspectadoresAyuda"));
 		total->setStyleSheet("color:#e6ebf0;font-weight:700;padding:0 8px 0 2px;");
 		top->addWidget(total);
-		for (int i = 0; i < 4; i++) {
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++) {
 			net[i] = new QPushButton(kNetChip[i]);
 			net[i]->setObjectName("chip");
 			net[i]->setCheckable(true);
@@ -748,9 +748,11 @@ public:
 	/* espectadores: total delante y los de cada red en su boton */
 	void refresh_viewers()
 	{
-		long long per[4] = {-1, -1, -1, -1}, sum = -1;
+		long long per[TC_PLATFORM_COUNT], sum = -1;
+		for (auto &x : per)
+			x = -1;
 		for (auto &s : Store::get()->status) {
-			if (s.platform < 0 || s.platform > 3 || s.viewers < 0)
+			if (s.platform < 0 || s.platform >= TC_PLATFORM_COUNT || s.viewers < 0)
 				continue;
 			per[s.platform] = (per[s.platform] < 0 ? 0 : per[s.platform]) + s.viewers;
 			sum = (sum < 0 ? 0 : sum) + s.viewers;
@@ -768,7 +770,7 @@ public:
 			return r;
 		};
 		total->setText(T("Panel.Espectadores") + " " + fmt(sum));
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 			net[i]->setText(QString("%1  %2").arg(kNetChip[i], fmt(per[i])));
 	}
 	/* abre a pantalla completa en esa pantalla */
@@ -793,7 +795,7 @@ private:
 	void nets_changed()
 	{
 		int mask = 0;
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 			if (net[i]->isChecked())
 				mask |= 1 << i;
 		list->model.mask = mask;
@@ -942,11 +944,13 @@ private:
 	struct ChRow {
 		QComboBox *net;
 		QLineEdit *name;
+		QLineEdit *key; /* clave de la API (solo Starvios) */
+		QLabel *key_link;
 		QCheckBox *on;
 		QWidget *w;
 	};
 	std::vector<ChRow> ch;
-	QCheckBox *show_net[4];
+	QCheckBox *show_net[TC_PLATFORM_COUNT];
 	/* voz */
 	QCheckBox *voice_on;
 	QButtonGroup *voice_mode, *side_mode;
@@ -1100,7 +1104,7 @@ private:
 		});
 		connect(test, &QPushButton::clicked, this, []() {
 			static int n = 0;
-			A->test_message(n % 4, n % 5 == 3 ? TC_EV_PAID : n % 5 == 4 ? TC_EV_NOTICE : TC_EV_CHAT);
+			A->test_message(n % TC_PLATFORM_COUNT, n % 5 == 3 ? TC_EV_PAID : n % 5 == 4 ? TC_EV_NOTICE : TC_EV_CHAT);
 			n++;
 		});
 		connect(list->selectionModel(), &QItemSelectionModel::currentChanged, this, [this]() { refresh_selected(); });
@@ -1263,7 +1267,7 @@ private:
 		v->addSpacing(10);
 		v->addWidget(section(T("Plataformas.Mostrar")));
 		auto *nets = new QHBoxLayout();
-		for (int i = 0; i < 4; i++) {
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++) {
 			show_net[i] = new QCheckBox(kNetName[i]);
 			nets->addWidget(show_net[i]);
 			connect(show_net[i], &QCheckBox::toggled, this, [this, i](bool on) {
@@ -1286,14 +1290,17 @@ private:
 		return w;
 	}
 
-	void add_row(int platform, const QString &name, bool on)
+	void add_row(int platform, const QString &name, bool on, const QString &key = QString())
 	{
 		ChRow r;
 		r.w = new QWidget();
-		auto *h = new QHBoxLayout(r.w);
-		h->setContentsMargins(0, 2, 0, 2);
+		auto *outer = new QVBoxLayout(r.w);
+		outer->setContentsMargins(0, 2, 0, 2);
+		outer->setSpacing(3);
+		auto *h = new QHBoxLayout();
+		h->setContentsMargins(0, 0, 0, 0);
 		r.net = new QComboBox();
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 			r.net->addItem(kNetName[i]);
 		r.net->setCurrentIndex(platform);
 		r.name = new QLineEdit(name);
@@ -1301,10 +1308,28 @@ private:
 		r.on->setChecked(on);
 		auto *del = new QPushButton("✕");
 		del->setFixedWidth(36);
-		auto upd_ph = [r]() {
-			const char *ph[4] = {"Plataformas.EjTwitch", "Plataformas.EjKick", "Plataformas.EjYouTube",
-					     "Plataformas.EjTikTok"};
-			r.name->setPlaceholderText(T(ph[r.net->currentIndex()]));
+		/* Starvios: clave de su API oficial (cada streamer crea la suya) */
+		auto *kh = new QHBoxLayout();
+		kh->setContentsMargins(0, 0, 0, 0);
+		r.key = new QLineEdit(key);
+		r.key->setEchoMode(QLineEdit::Password);
+		r.key->setPlaceholderText(T("Plataformas.ClaveStarvios"));
+		r.key->setToolTip(T("Plataformas.ClaveStarviosAyuda"));
+		r.key_link = new QLabel(QString("<a href=\"https://starvios.com/apps/developers\" style=\"color:#e07bc8\">%1</a>")
+						.arg(T("Plataformas.CrearClave")));
+		r.key_link->setOpenExternalLinks(true);
+		r.key_link->setToolTip(T("Plataformas.ClaveStarviosAyuda"));
+		kh->addSpacing(r.net->sizeHint().width() + 6);
+		kh->addWidget(r.key, 1);
+		kh->addWidget(r.key_link);
+		auto *key_row = new QWidget();
+		key_row->setLayout(kh);
+		auto upd_ph = [r, key_row]() {
+			const char *ph[TC_PLATFORM_COUNT] = {"Plataformas.EjTwitch", "Plataformas.EjKick", "Plataformas.EjYouTube",
+							     "Plataformas.EjTikTok", "Plataformas.EjStarvios"};
+			int i = r.net->currentIndex();
+			r.name->setPlaceholderText(T(ph[i >= 0 && i < TC_PLATFORM_COUNT ? i : 0]));
+			key_row->setVisible(i == TC_STARVIOS);
 		};
 		upd_ph();
 		connect(r.net, QOverload<int>::of(&QComboBox::currentIndexChanged), r.w, upd_ph);
@@ -1312,6 +1337,8 @@ private:
 		h->addWidget(r.name, 1);
 		h->addWidget(r.on);
 		h->addWidget(del);
+		outer->addLayout(h);
+		outer->addWidget(key_row);
 		ch_rows->addWidget(r.w);
 		QWidget *rw = r.w;
 		connect(del, &QPushButton::clicked, this, [this, rw]() {
@@ -1337,6 +1364,7 @@ private:
 			tc_channel_cfg &x = c.ch[c.num_ch++];
 			x.platform = r.net->currentIndex();
 			copy_to(x.channel, sizeof(x.channel), name);
+			copy_to(x.key, sizeof(x.key), x.platform == TC_STARVIOS ? r.key->text().trimmed() : QString());
 			x.enabled = r.on->isChecked();
 		}
 		A->set_config(&c);
@@ -1650,11 +1678,12 @@ private:
 	void refresh_activity()
 	{
 		auto *st = Store::get();
-		int per[4] = {0, 0, 0, 0};
+		int per[TC_PLATFORM_COUNT] = {0};
 		for (auto &r : st->recent)
-			per[r.second]++;
+			if (r.second >= 0 && r.second < TC_PLATFORM_COUNT)
+				per[r.second]++;
 		QString rate;
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 			rate += QString("%1 <b>%2</b> %3<br>").arg(chip_html(i)).arg(per[i]).arg(T("Panel.PorMinuto"));
 		act_rate->setText(rate);
 		std::vector<std::pair<int, QString>> top;
@@ -1727,19 +1756,19 @@ public:
 			f_words->setPlainText(u8(c.blocked_words));
 		if (!f_users->hasFocus())
 			f_users->setPlainText(u8(c.blocked_users));
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 			show_net[i]->setChecked(c.show_platform[i]);
 		/* filas de canales: solo si cambian (no pisar lo que se escribe) */
 		bool same = (int)ch.size() == c.num_ch;
 		for (int i = 0; same && i < c.num_ch; i++)
 			same = ch[i].net->currentIndex() == c.ch[i].platform && ch[i].name->text() == u8(c.ch[i].channel) &&
-			       ch[i].on->isChecked() == c.ch[i].enabled;
+			       ch[i].key->text() == u8(c.ch[i].key) && ch[i].on->isChecked() == c.ch[i].enabled;
 		if (!same) {
 			for (auto &r : ch)
 				delete r.w;
 			ch.clear();
 			for (int i = 0; i < c.num_ch; i++)
-				add_row(c.ch[i].platform, u8(c.ch[i].channel), c.ch[i].enabled);
+				add_row(c.ch[i].platform, u8(c.ch[i].channel), c.ch[i].enabled, u8(c.ch[i].key));
 			if (c.num_ch == 0)
 				add_row(TC_TWITCH, "", true);
 		}

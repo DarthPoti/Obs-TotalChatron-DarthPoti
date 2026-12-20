@@ -20,7 +20,7 @@ extern "C" {
 #define TC_UI_API
 #endif
 
-#define TC_RASTER_ABI 1
+#define TC_RASTER_ABI 2
 
 struct tc_raster_emote_in {
 	size_t start, len; /* bytes dentro de text */
@@ -73,7 +73,7 @@ struct tc_raster_viewers_in {
 	const struct tc_raster_style *style;
 	const char *label;    /* "ESPECTADORES" (traducido) */
 	long long total;      /* -1 = no se sabe */
-	long long per[4];     /* por red (tc_platform_t); -1 = no sale, -2 = sale con «—» */
+	long long per[5];     /* por red (tc_platform_t); -1 = no sale, -2 = sale con «—» */
 	const char *thousands; /* separador de miles: "." o "," */
 };
 TC_UI_API int tc_raster_viewers(int abi, const struct tc_raster_viewers_in *in, struct tc_raster_out *out);

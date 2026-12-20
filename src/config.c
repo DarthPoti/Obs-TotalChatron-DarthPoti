@@ -15,7 +15,7 @@ static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
 static struct tc_config cfg;
 static bool loaded;
 
-static const char *plat_id[TC_PLATFORM_COUNT] = {"twitch", "kick", "youtube", "tiktok"};
+static const char *plat_id[TC_PLATFORM_COUNT] = {"twitch", "kick", "youtube", "tiktok", "starvios"};
 
 static int plat_from(const char *s)
 {
@@ -43,7 +43,7 @@ void tc_config_defaults(struct tc_config *c)
 	c->font_px = 17;
 	c->max_msgs = 9;
 	c->show_events = true;
-	for (int i = 0; i < 4; i++)
+	for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 		c->show_platform[i] = true;
 	c->voice_on = false;
 	c->voice_mode = TC_VOICE_ALL;
@@ -52,7 +52,7 @@ void tc_config_defaults(struct tc_config *c)
 	c->voice_names = true;
 	c->panel_px = 14;
 	c->live_px = 24;
-	c->prompt_mask = 0xF;
+	c->prompt_mask = (1 << TC_PLATFORM_COUNT) - 1;
 	c->hide_commands = true;
 	c->hide_bots = true;
 	c->hide_links = false;
@@ -82,6 +82,7 @@ void tc_config_load(void)
 				ch->platform = pl;
 				copy(ch->channel, sizeof(ch->channel), chn);
 				ch->enabled = !obs_data_has_user_value(it, "activo") || obs_data_get_bool(it, "activo");
+				copy(ch->key, sizeof(ch->key), obs_data_get_string(it, "clave"));
 			}
 			obs_data_release(it);
 		}
@@ -108,13 +109,15 @@ void tc_config_load(void)
 		GETS("voz_nombre", voice)
 		GETI("panel_letra", panel_px, 10, 40)
 		GETI("directo_letra", live_px, 12, 72)
-		GETI("lectura_redes", prompt_mask, 0, 15)
+		GETI("lectura_redes", prompt_mask, 0, (1 << TC_PLATFORM_COUNT) - 1)
+		if (c.prompt_mask == 0xF) /* ajustes de antes de Starvios: 0xF eran todas */
+			c.prompt_mask = (1 << TC_PLATFORM_COUNT) - 1;
 		GETB("ocultar_comandos", hide_commands)
 		GETB("ocultar_bots", hide_bots)
 		GETB("ocultar_enlaces", hide_links)
 		GETS("palabras_bloqueadas", blocked_words)
 		GETS("usuarios_silenciados", blocked_users)
-		for (int i = 0; i < 4; i++) {
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++) {
 			char key[32];
 			snprintf(key, sizeof(key), "mostrar_%s", plat_id[i]);
 			if (obs_data_has_user_value(d, key))
@@ -151,6 +154,8 @@ static void save(const struct tc_config *c)
 		obs_data_set_string(it, "red", plat_id[ch->platform]);
 		obs_data_set_string(it, "canal", ch->channel);
 		obs_data_set_bool(it, "activo", ch->enabled);
+		if (ch->key[0])
+			obs_data_set_string(it, "clave", ch->key);
 		obs_data_array_push_back(arr, it);
 		obs_data_release(it);
 	}
@@ -175,7 +180,7 @@ static void save(const struct tc_config *c)
 	obs_data_set_bool(d, "ocultar_enlaces", c->hide_links);
 	obs_data_set_string(d, "palabras_bloqueadas", c->blocked_words);
 	obs_data_set_string(d, "usuarios_silenciados", c->blocked_users);
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < TC_PLATFORM_COUNT; i++) {
 		char key[32];
 		snprintf(key, sizeof(key), "mostrar_%s", plat_id[i]);
 		obs_data_set_bool(d, key, c->show_platform[i]);
@@ -199,8 +204,10 @@ static void set(const struct tc_config *in, bool persist)
 	c.style[sizeof(c.style) - 1] = c.background[sizeof(c.background) - 1] = 0;
 	c.blocked_words[sizeof(c.blocked_words) - 1] = c.blocked_users[sizeof(c.blocked_users) - 1] = 0;
 	c.num_ch = clampi(c.num_ch, 0, TC_MAX_CHANNELS);
-	for (int i = 0; i < c.num_ch; i++)
+	for (int i = 0; i < c.num_ch; i++) {
 		c.ch[i].channel[sizeof(c.ch[i].channel) - 1] = 0;
+		c.ch[i].key[sizeof(c.ch[i].key) - 1] = 0;
+	}
 	c.font_px = clampi(c.font_px, 12, 40);
 	c.max_msgs = clampi(c.max_msgs, 1, 30);
 	c.voice_mode = clampi(c.voice_mode, 0, 2);
@@ -208,7 +215,7 @@ static void set(const struct tc_config *in, bool persist)
 	c.voice_volume = clampi(c.voice_volume, 0, 100);
 	c.panel_px = clampi(c.panel_px, 10, 40);
 	c.live_px = clampi(c.live_px, 12, 72);
-	c.prompt_mask = clampi(c.prompt_mask, 0, 15);
+	c.prompt_mask = clampi(c.prompt_mask, 0, (1 << TC_PLATFORM_COUNT) - 1);
 	pthread_mutex_lock(&mtx);
 	cfg = c;
 	loaded = true;
