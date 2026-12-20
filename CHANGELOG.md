@@ -1,6 +1,6 @@
 # Historial de TotalChatron by DarthPoti
 
-## 1.0.0-beta.1 (sin publicar)
+## 1.0.0 (sin publicar)
 - Nueva red: **Starvios**. Chat (con emotes e insignias), follows, subs, donaciones de Starvies, raids y alertas de prueba, con la API oficial de Starvios Apps: pega la clave `stv_` de tu app (botón «Crear clave» en Plataformas). Llega cada ~4 segundos.
 - Primera versión: chat de Twitch, Kick, YouTube y TikTok juntos, sin cuentas ni fuentes de navegador.
 - Panel en ventana aparte (maximizable) y panel acoplable, con filtros por red, búsqueda, destacar en escena, ocultar, silenciar y leer en voz alta.
@@ -11,7 +11,7 @@
 - Guía de uso con capturas, actualizador integrado e instalador común CodePoti.
 - Letra del chat del panel ajustable (A− / A+ o Ctrl + rueda) y pestaña «En directo».
 - Lectura a pantalla completa en el monitor que elijas (o un prompter): solo el chat, las redes que quieres ver y A− / A+; Esc para salir. Es una ventana aparte: no se minimiza ni se cierra con el panel.
-- Espectadores en directo (total y por red) en la pantalla completa y, si quieres, en una barra centrada encima del chat en escena (propiedad «Mostrar espectadores encima del chat»). Kick, YouTube y TikTok; Twitch con inicio de sesión en la siguiente beta.
+- Espectadores en directo (total y por red) en la pantalla completa y, si quieres, en una barra centrada encima del chat en escena (propiedad «Mostrar espectadores encima del chat»). Kick, YouTube y TikTok (Twitch no da la cifra sin iniciar sesión: llegará en una próxima versión).
 - La ventana del panel se vuelve a abrir, donde estaba, si cerraste OBS con ella abierta.
 - Kick: los mensajes ya no salen repetidos. Además, ningún mensaje se repite aunque una red reconecte.
 - Voz en Linux: OBS ya no puede quedarse colgado al cerrar si speech-dispatcher no responde.
