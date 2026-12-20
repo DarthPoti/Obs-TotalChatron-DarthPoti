@@ -1,6 +1,10 @@
-/* TotalChatron by DarthPoti - chat y alertas de Starvios (API oficial de Starvios Apps)
+/* TotalChatron by DarthPoti - chat de Starvios (publico, sin cuenta) y alertas (API oficial, opcional)
  * Copyright (C) 2026 DarthPoti
  * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Sin clave se lee el chat publico como lo ve cualquiera en starvios.com
+ * (ver sv_run_public). Con clave se anaden las alertas y, si la via publica
+ * falla, se usa solo la API oficial.
  *
  * Starvios tiene una API oficial de lectura (https://starvios.com/apps/docs):
  * https://starvios.com/api/public/dev/v1 con una clave "stv_..." que cada
@@ -374,7 +378,7 @@ static void sv_alert_list(tc_conn_t *c, struct sv_seen *seen, obs_data_t *d, con
 
 /* Alertas: en la primera lectura solo se apunta la fecha (no repetir las de antes) */
 static long sv_poll_alerts(tc_conn_t *c, const char *user, char *since, size_t since_n, bool first,
-			   struct sv_seen *seen, int *retry_s)
+			   struct sv_seen *seen, int *retry_s, bool only_follows)
 {
 	char path[192];
 	snprintf(path, sizeof(path), "/channels/%s/alerts", user);
@@ -384,9 +388,10 @@ static long sv_poll_alerts(tc_conn_t *c, const char *user, char *since, size_t s
 		char s2[64];
 		snprintf(s2, sizeof(s2), "%s", since);
 		sv_alert_list(c, seen, r.d, "follows", "follow", s2, sizeof(s2), !first);
-		sv_alert_list(c, seen, r.d, "subs", "sub", s2, sizeof(s2), !first);
-		sv_alert_list(c, seen, r.d, "donations", "donation", s2, sizeof(s2), !first);
-		sv_alert_list(c, seen, r.d, "raids", "raid", s2, sizeof(s2), !first);
+		/* con la via publica, subs, donaciones y raids ya salen en el chat */
+		sv_alert_list(c, seen, r.d, "subs", "sub", s2, sizeof(s2), !first && !only_follows);
+		sv_alert_list(c, seen, r.d, "donations", "donation", s2, sizeof(s2), !first && !only_follows);
+		sv_alert_list(c, seen, r.d, "raids", "raid", s2, sizeof(s2), !first && !only_follows);
 		/* las de prueba del panel salen siempre (para probar la escena) */
 		sv_alert_list(c, seen, r.d, "test", NULL, s2, sizeof(s2), true);
 		snprintf(since, since_n, "%s", s2);
@@ -397,19 +402,9 @@ static long sv_poll_alerts(tc_conn_t *c, const char *user, char *since, size_t s
 	return st;
 }
 
-void tc_run_starvios(tc_conn_t *c)
+/* Via oficial (con clave): chat y alertas por la API de Starvios Apps */
+static void sv_run_official(tc_conn_t *c, const char *user)
 {
-	char user[128];
-	sv_username(c->channel, user, sizeof(user));
-	if (!user[0]) {
-		tc_conn_status(c, TC_ST_ERROR, "Pon tu usuario de Starvios");
-		return;
-	}
-	if (!c->key || strncmp(c->key, "stv_", 4) != 0) {
-		tc_conn_status(c, TC_ST_ERROR,
-			       "Falta la clave de Starvios (stv_...): creala en starvios.com/apps/developers");
-		return;
-	}
 	struct sv_seen seen_chat = {0}, seen_alerts = {0};
 	char chat_since[64], alert_since[64];
 	iso_now(chat_since, sizeof(chat_since));
@@ -454,7 +449,7 @@ void tc_run_starvios(tc_conn_t *c)
 		if (alerts_ok && os_gettime_ns() >= next_alerts) {
 			int retry = 0;
 			long ast = sv_poll_alerts(c, user, alert_since, sizeof(alert_since), alerts_first, &seen_alerts,
-						  &retry);
+						  &retry, false);
 			uint64_t gap = (uint64_t)(st == 1 ? SV_ALERTS_MS : SV_OFFLINE_MS) * 1000000ULL;
 			if (ast == 200) {
 				alerts_first = false;
@@ -471,4 +466,386 @@ void tc_run_starvios(tc_conn_t *c)
 	}
 	seen_free(&seen_chat);
 	seen_free(&seen_alerts);
+}
+
+/* ------------------------------------------------------------------ via publica
+ * Sin clave: el chat se lee igual que lo ensena starvios.com a cualquier
+ * visitante sin cuenta (su base de datos con la clave publica de su web,
+ * solo lectura). No es oficial: si Starvios lo cambia, el usuario puede
+ * poner su clave stv_ y se usa la API oficial. */
+#define SV_PUB_URL "https://c--b224ae7e-2c20-4721-8651-3cbcdcca2f78-prod.lovable.cloud"
+#define SV_PUB_KEY "sb_publishable_4lF1QyQhWOUE1Pw3rWBwEw_bVmkAxm6"
+#define SV_PUB_MS 2000
+#define SV_IMG "https://starvios.com/api/public/img?w=64&p="
+
+static const char *sv_pub_base(void)
+{
+	const char *e = getenv("TOTALCHATRON_STARVIOS_WEB"); /* pruebas */
+	return e && *e ? e : SV_PUB_URL;
+}
+
+static char *sv_pub_get(const char *path_query, long *status)
+{
+	struct dstr url = {0};
+	dstr_printf(&url, "%s%s", sv_pub_base(), path_query);
+	char *body = tc_http("GET", url.array,
+			     "apikey: " SV_PUB_KEY "\r\nAuthorization: Bearer " SV_PUB_KEY
+			     "\r\nAccept: application/json\r\nUser-Agent: " TC_USER_AGENT,
+			     NULL, status);
+	dstr_free(&url);
+	return body;
+}
+
+struct sv_stream {
+	char id[64];
+	char since[64]; /* mensajes desde aqui (inicio del directo o chat vaciado) */
+	bool live;
+};
+
+/* 1 encontrado, 0 el canal no existe, -1 error */
+static int sv_pub_stream(const char *user, struct sv_stream *out, long *status)
+{
+	struct dstr q = {0};
+	char *enc = tc_url_encode(user);
+	dstr_printf(&q,
+		    "/rest/v1/live_streams?select=id,status,started_at,chat_cleared_at,"
+		    "profiles:profiles!live_streams_channel_id_fkey!inner(username)&profiles.username=eq.%s&limit=1",
+		    enc);
+	bfree(enc);
+	char *body = sv_pub_get(q.array, status);
+	dstr_free(&q);
+	int res = -1;
+	if (*status == 200 && body) {
+		struct dstr wrap = {0};
+		dstr_printf(&wrap, "{\"a\":%s}", body);
+		obs_data_t *d = obs_data_create_from_json(wrap.array);
+		dstr_free(&wrap);
+		obs_data_array_t *arr = d ? obs_data_get_array(d, "a") : NULL;
+		obs_data_t *it = arr && obs_data_array_count(arr) ? obs_data_array_item(arr, 0) : NULL;
+		res = 0;
+		if (it) {
+			snprintf(out->id, sizeof(out->id), "%s", obs_data_get_string(it, "id"));
+			out->live = !strcmp(obs_data_get_string(it, "status"), "live");
+			const char *st = obs_data_get_string(it, "started_at");
+			const char *cl = obs_data_get_string(it, "chat_cleared_at");
+			snprintf(out->since, sizeof(out->since), "%s", cl && *cl && strcmp(cl, st ? st : "") > 0 ? cl : st ? st : "");
+			res = out->id[0] ? 1 : 0;
+		}
+		obs_data_release(it);
+		obs_data_array_release(arr);
+		obs_data_release(d);
+	}
+	bfree(body);
+	return res;
+}
+
+static long long sv_pub_viewers(const char *stream_id)
+{
+	struct dstr url = {0}, b = {0};
+	dstr_printf(&url, "%s/rest/v1/rpc/live_viewer_counts", sv_pub_base());
+	dstr_printf(&b, "{\"_stream_ids\":[\"%s\"]}", stream_id);
+	long status = 0;
+	char *body = tc_http("POST", url.array,
+			     "apikey: " SV_PUB_KEY "\r\nAuthorization: Bearer " SV_PUB_KEY
+			     "\r\nContent-Type: application/json\r\nAccept: application/json\r\nUser-Agent: " TC_USER_AGENT,
+			     b.array, &status);
+	dstr_free(&url);
+	dstr_free(&b);
+	long long v = -1;
+	const char *p = status == 200 && body ? strstr(body, "\"viewers\"") : NULL;
+	if (p && (p = strchr(p, ':')) != NULL)
+		v = atoll(p + 1);
+	bfree(body);
+	return v;
+}
+
+/* Imagenes de emotes por codigo (los codigos son unicos en todo Starvios) */
+struct sv_emote_cache {
+	obs_data_t *map; /* codigo -> url ("" = no existe) */
+};
+
+static void sv_pub_emote_lookup(struct sv_emote_cache *ec, const char *text)
+{
+	struct dstr list = {0};
+	for (const char *p = text; (p = strchr(p, ':')) != NULL;) {
+		const char *e = strchr(p + 1, ':');
+		if (!e)
+			break;
+		size_t n = (size_t)(e - p - 1);
+		bool ok = n > 0 && n < 64;
+		for (const char *q = p + 1; ok && q < e; q++)
+			ok = isalnum((unsigned char)*q) || *q == '_' || *q == '-';
+		if (!ok) {
+			p = e;
+			continue;
+		}
+		char code[64];
+		memcpy(code, p + 1, n);
+		code[n] = 0;
+		if (!obs_data_has_user_value(ec->map, code) && (!list.array || !strstr(list.array, code))) {
+			if (list.len)
+				dstr_cat(&list, ",");
+			dstr_cat(&list, code);
+			obs_data_set_string(ec->map, code, ""); /* no volver a preguntar */
+		}
+		p = e + 1;
+	}
+	if (!list.len)
+		return;
+	struct dstr q = {0};
+	char *enc = tc_url_encode(list.array);
+	dstr_printf(&q, "/rest/v1/channel_emotes?select=code,storage_path&code=in.(%s)", enc);
+	bfree(enc);
+	long status = 0;
+	char *body = sv_pub_get(q.array, &status);
+	dstr_free(&q);
+	dstr_free(&list);
+	if (status == 200 && body) {
+		struct dstr wrap = {0};
+		dstr_printf(&wrap, "{\"a\":%s}", body);
+		obs_data_t *d = obs_data_create_from_json(wrap.array);
+		dstr_free(&wrap);
+		obs_data_array_t *arr = d ? obs_data_get_array(d, "a") : NULL;
+		size_t n = arr ? obs_data_array_count(arr) : 0;
+		for (size_t i = 0; i < n; i++) {
+			obs_data_t *it = obs_data_array_item(arr, i);
+			const char *code = obs_data_get_string(it, "code");
+			const char *path = obs_data_get_string(it, "storage_path");
+			if (code && *code && path && *path) {
+				struct dstr u = {0};
+				if (!strncmp(path, "http", 4)) {
+					dstr_copy(&u, path);
+				} else if (path[0] == '/') {
+					dstr_printf(&u, "https://starvios.com%s", path);
+				} else {
+					char *pe = tc_url_encode(path);
+					dstr_printf(&u, "%s%s", SV_IMG, pe);
+					bfree(pe);
+				}
+				obs_data_set_string(ec->map, code, u.array);
+				dstr_free(&u);
+			}
+			obs_data_release(it);
+		}
+		obs_data_array_release(arr);
+		obs_data_release(d);
+	}
+	bfree(body);
+}
+
+static void sv_pub_emotes(struct sv_emote_cache *ec, tc_msg_t *m)
+{
+	if (!m->text || !strchr(m->text, ':'))
+		return;
+	sv_pub_emote_lookup(ec, m->text);
+	const char *t = m->text;
+	for (const char *p = t; (p = strchr(p, ':')) != NULL;) {
+		const char *e = strchr(p + 1, ':');
+		if (!e)
+			break;
+		size_t n = (size_t)(e - p - 1);
+		char code[64];
+		if (n == 0 || n >= sizeof(code)) {
+			p = e;
+			continue;
+		}
+		memcpy(code, p + 1, n);
+		code[n] = 0;
+		const char *url = obs_data_get_string(ec->map, code);
+		if (url && *url) {
+			tc_msg_add_emote(m, (size_t)(p - t), n + 2, url);
+			p = e + 1;
+		} else {
+			p = e;
+		}
+	}
+}
+
+/* Lee los mensajes nuevos. Devuelve el codigo HTTP. */
+static long sv_pub_poll(tc_conn_t *c, const struct sv_stream *s, char *last, size_t last_n, bool first,
+			struct sv_seen *seen, struct sv_emote_cache *ec)
+{
+	struct dstr q = {0};
+	char *after = tc_url_encode(first ? s->since : last);
+	dstr_printf(&q,
+		    "/rest/v1/live_chat_messages?select=id,body,coins,kind,badges,is_deleted,created_at,"
+		    "profiles:profiles!live_chat_messages_user_id_fkey(username,display_name,is_partner,is_verified,chat_color)"
+		    "&stream_id=eq.%s&created_at=%s.%s&order=created_at.%s&limit=%d",
+		    s->id, first ? "gte" : "gt", after, first ? "desc" : "asc", first ? SV_INITIAL_MSGS : 100);
+	bfree(after);
+	long status = 0;
+	char *body = sv_pub_get(q.array, &status);
+	dstr_free(&q);
+	if (status != 200 || !body) {
+		bfree(body);
+		return status;
+	}
+	struct dstr wrap = {0};
+	dstr_printf(&wrap, "{\"a\":%s}", body);
+	obs_data_t *d = obs_data_create_from_json(wrap.array);
+	dstr_free(&wrap);
+	obs_data_array_t *arr = d ? obs_data_get_array(d, "a") : NULL;
+	size_t n = arr ? obs_data_array_count(arr) : 0;
+	for (size_t k = 0; k < n; k++) {
+		size_t i = first ? n - 1 - k : k; /* la primera vez llegan del mas nuevo al mas viejo */
+		obs_data_t *it = obs_data_array_item(arr, i);
+		const char *id = obs_data_get_string(it, "id");
+		const char *at = obs_data_get_string(it, "created_at");
+		if (at && *at && strcmp(at, last) > 0)
+			snprintf(last, last_n, "%s", at);
+		if (!id || !*id || seen_has(seen, id) || obs_data_get_bool(it, "is_deleted")) {
+			obs_data_release(it);
+			continue;
+		}
+		seen_add(seen, id);
+		const char *kind = obs_data_get_string(it, "kind");
+		long long coins = obs_data_get_int(it, "coins");
+		tc_msg_t m = {0};
+		m.kind = TC_EV_CHAT;
+		m.id = bstrdup(id);
+		m.text = bstrdup(obs_data_get_string(it, "body"));
+		obs_data_t *prof = obs_data_get_obj(it, "profiles");
+		sv_profile(&m, prof);
+		if (prof && !m.color) {
+			const char *col = obs_data_get_string(prof, "chat_color");
+			if (col && *col == '#')
+				m.color = bstrdup(col);
+		}
+		obs_data_release(prof);
+		m.flags |= sv_badges_raw(body, id);
+		if (coins > 0 || !strcmp(kind, "gift")) {
+			m.kind = TC_EV_PAID;
+			m.amount = (double)coins;
+			struct dstr a = {0};
+			dstr_printf(&a, "%lld Starvies", coins);
+			m.amount_text = a.array;
+		} else if (!strcmp(kind, "sub") || !strcmp(kind, "gift_sub") || !strcmp(kind, "raid") ||
+			   !strcmp(kind, "confetti") || !strcmp(kind, "starfall") || !strcmp(kind, "pumpkin_win")) {
+			m.kind = TC_EV_NOTICE;
+			if (!strcmp(kind, "sub") || !strcmp(kind, "gift_sub"))
+				m.flags |= TC_F_SUB;
+		}
+		sv_pub_emotes(ec, &m);
+		tc_conn_emit(c, &m);
+		tc_msg_free(&m);
+		obs_data_release(it);
+	}
+	obs_data_array_release(arr);
+	obs_data_release(d);
+	bfree(body);
+	return status;
+}
+
+/* Devuelve false si la via publica no responde (para pasar a la oficial con clave) */
+static bool sv_run_public(tc_conn_t *c, const char *user, bool has_key)
+{
+	struct sv_seen seen = {0}, seen_alerts = {0};
+	struct sv_emote_cache ec = {obs_data_create()};
+	char last[64] = "", alert_since[64];
+	iso_now(alert_since, sizeof(alert_since));
+	bool ok = true, alerts_first = true, alerts_ok = has_key;
+	int fails = 0;
+	uint64_t next_alerts = 0;
+	tc_conn_status(c, TC_ST_CONNECTING, "Buscando el canal de Starvios");
+	while (!tc_conn_stopping(c)) {
+		struct sv_stream s = {0};
+		long status = 0;
+		int r = sv_pub_stream(user, &s, &status);
+		if (r < 0) {
+			if (++fails >= 3 && has_key) {
+				ok = false; /* a la API oficial */
+				break;
+			}
+			tc_conn_status(c, TC_ST_ERROR,
+				       status == 401 || status == 403
+					       ? "Starvios ha cambiado su web: pon tu clave stv_ para usar la API oficial"
+					       : "Starvios no responde, reintentando");
+			if (!tc_conn_sleep(c, 15000))
+				break;
+			continue;
+		}
+		fails = 0;
+		if (r == 0) {
+			tc_conn_status(c, TC_ST_ERROR, "Ese canal de Starvios no existe o nunca ha emitido");
+			if (!tc_conn_sleep(c, 60000))
+				break;
+			continue;
+		}
+		if (!s.live) {
+			tc_conn_status(c, TC_ST_WAITING_LIVE, "Esperando a que empiece el directo");
+			tc_conn_viewers(c, -1);
+			if (!tc_conn_sleep(c, SV_OFFLINE_MS))
+				break;
+			continue;
+		}
+		tc_conn_status(c, TC_ST_CONNECTED, has_key ? "Conectado (chat publico + alertas con tu clave)"
+							 : "Conectado (beta, sin clave)");
+		bool first = true;
+		if (strcmp(last, s.since) < 0)
+			snprintf(last, sizeof(last), "%s", s.since);
+		uint64_t next_check = os_gettime_ns() + 30000000000ULL;
+		tc_conn_viewers(c, sv_pub_viewers(s.id));
+		while (!tc_conn_stopping(c)) {
+			long st = sv_pub_poll(c, &s, last, sizeof(last), first, &seen, &ec);
+			if (st != 200) {
+				if (++fails >= 3)
+					break; /* volver a mirar el directo (o pasar a la oficial) */
+				if (!tc_conn_sleep(c, 5000))
+					break;
+				continue;
+			}
+			fails = 0;
+			first = false;
+			if (alerts_ok && os_gettime_ns() >= next_alerts) {
+				int retry = 0;
+				long ast = sv_poll_alerts(c, user, alert_since, sizeof(alert_since), alerts_first,
+							  &seen_alerts, &retry, true);
+				if (ast == 200)
+					alerts_first = false;
+				else if (ast == 401 || ast == 403)
+					alerts_ok = false;
+				next_alerts = os_gettime_ns() +
+					      (uint64_t)(ast == 429 && retry > 0 ? retry * 1000 : SV_ALERTS_MS) * 1000000ULL;
+			}
+			if (os_gettime_ns() >= next_check) { /* cada 30 s: sigue en directo y espectadores */
+				next_check = os_gettime_ns() + 30000000000ULL;
+				struct sv_stream now = {0};
+				long s2 = 0;
+				if (sv_pub_stream(user, &now, &s2) == 1) {
+					if (!now.live || strcmp(now.id, s.id) != 0)
+						break;
+					tc_conn_viewers(c, sv_pub_viewers(s.id));
+				}
+			}
+			if (!tc_conn_sleep(c, SV_PUB_MS))
+				break;
+		}
+		if (fails >= 3 && has_key) {
+			ok = false;
+			break;
+		}
+	}
+	seen_free(&seen);
+	seen_free(&seen_alerts);
+	obs_data_release(ec.map);
+	return ok;
+}
+
+void tc_run_starvios(tc_conn_t *c)
+{
+	char user[128];
+	sv_username(c->channel, user, sizeof(user));
+	if (!user[0]) {
+		tc_conn_status(c, TC_ST_ERROR, "Pon tu usuario de Starvios");
+		return;
+	}
+	bool has_key = c->key && !strncmp(c->key, "stv_", 4);
+	if (getenv("TOTALCHATRON_STARVIOS_API") && has_key) { /* pruebas de la via oficial */
+		sv_run_official(c, user);
+		return;
+	}
+	if (sv_run_public(c, user, has_key) || tc_conn_stopping(c))
+		return;
+	blog(LOG_WARNING, "[TotalChatron] Starvios/%s: la via publica no responde, paso a la API oficial", user);
+	sv_run_official(c, user);
 }

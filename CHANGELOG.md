@@ -1,7 +1,7 @@
 # Historial de TotalChatron by DarthPoti
 
 ## 1.0.0 (sin publicar)
-- Nueva red: **Starvios**. Chat (con emotes e insignias), follows, subs, donaciones de Starvies, raids y alertas de prueba, con la API oficial de Starvios Apps: pega la clave `stv_` de tu app (botón «Crear clave» en Plataformas). Llega cada ~4 segundos.
+- Nueva red: **Starvios**, sin cuenta: chat con emotes e insignias, subs, raids, Starvies y espectadores. Con la clave `stv_` de tu app (opcional, botón «Crear clave») salen también los follows y queda la API oficial de respaldo.
 - Primera versión: chat de Twitch, Kick, YouTube y TikTok juntos, sin cuentas ni fuentes de navegador.
 - Panel en ventana aparte (maximizable) y panel acoplable, con filtros por red, búsqueda, destacar en escena, ocultar, silenciar y leer en voz alta.
 - Fuente «TotalChatron · Chat» nativa: 11 estilos y 18 fondos gama Tron, emotes (GIF animados), animaciones de entrada, formatos columna y teletipo.

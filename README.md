@@ -18,7 +18,7 @@ Multichat nativo para OBS de la gama Tron: el chat de **Twitch, Kick, YouTube, T
 ## Redes y avisos
 - **Twitch**: chat público por IRC anónimo (oficial).
 - **Kick, YouTube y TikTok** no tienen una forma oficial y gratuita de leer el chat: TotalChatron lo lee como lo hace su web (TikTok a través de Euler Stream). Si alguna red cambia, solo esa deja de funcionar hasta la siguiente versión y las demás siguen; el plugin lo avisa.
-- **Starvios** se lee con su API oficial (Starvios Apps). Crea una app en starvios.com/apps/developers (no hace falta publicarla), dale permiso de chat y alertas, conéctala a tu canal y pega la clave `stv_` en Plataformas. Solo lee tu propio canal; la clave se guarda solo en tu ordenador. No hay conexión en tiempo real: los mensajes llegan cada ~4 segundos.
+- **Starvios** se lee sin cuenta, igual que su web enseña el chat a cualquiera (no oficial): chat con emotes e insignias, subs, raids, Starvies y espectadores. Opcional: con la clave `stv_` de tu app de Starvios (starvios.com/apps/developers, conectada a tu canal) salen también los follows y, si Starvios cambia su web, TotalChatron pasa solo a su API oficial.
 - TotalChatron solo **lee**: no escribe en el chat ni pide contraseñas.
 
 ## Instalación

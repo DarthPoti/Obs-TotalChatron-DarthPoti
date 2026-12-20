@@ -1308,7 +1308,7 @@ private:
 		r.on->setChecked(on);
 		auto *del = new QPushButton("✕");
 		del->setFixedWidth(36);
-		/* Starvios: clave de su API oficial (cada streamer crea la suya) */
+		/* Starvios: clave opcional de su API oficial (follows y respaldo) */
 		auto *kh = new QHBoxLayout();
 		kh->setContentsMargins(0, 0, 0, 0);
 		r.key = new QLineEdit(key);
