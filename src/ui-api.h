@@ -42,6 +42,22 @@ struct tc_ui_msg {
 	bool highlighted; /* destacado en escena */
 };
 
+/* Encuesta multired (se vota escribiendo 1, 2, 3... en cualquier chat) */
+#define TC_POLL_MAX 6
+enum { TC_POLL_NONE, TC_POLL_OPEN, TC_POLL_CLOSED };
+struct tc_ui_poll {
+	int state; /* TC_POLL_* */
+	uint32_t rev; /* sube con cada cambio (votos, abrir, cerrar) */
+	char question[160];
+	int num_options;
+	char options[TC_POLL_MAX][80];
+	int votes[TC_POLL_MAX][5]; /* por opcion y red (tc_platform_t) */
+	int total;
+	int duration;     /* segundos; 0 = sin limite */
+	int seconds_left; /* -1 = sin limite */
+	int64_t closed_ms; /* cuando se cerro (ms desde 1970), 0 si sigue abierta */
+};
+
 /* Estado de cada canal configurado */
 struct tc_ui_status {
 	int platform;
@@ -88,6 +104,16 @@ struct tc_core_api {
 	bool (*voice_at)(int i, char *name, size_t n);
 	/* dice una frase de prueba con la voz, velocidad y volumen guardados */
 	void (*voice_test)(void);
+	/* encuestas multired */
+	bool (*poll_start)(const char *question, const char *const *options, int n, int seconds);
+	void (*poll_stop)(void);
+	void (*poll_clear)(void);
+	void (*poll_get)(struct tc_ui_poll *out);
+	void (*poll_test_vote)(void);
+	/* fuentes «TotalChatron · Encuesta» / «· Espectadores» en las escenas y
+	 * crear una en la actual (kind: 1 encuesta, 2 espectadores) */
+	int (*extra_source_count)(int kind);
+	bool (*add_extra_source)(int kind);
 };
 
 #if defined(_WIN32) && defined(CT_GUIDE_DLL)

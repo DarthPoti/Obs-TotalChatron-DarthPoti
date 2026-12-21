@@ -1,5 +1,12 @@
 # Historial de TotalChatron by DarthPoti
 
+## 1.0.0-beta.4
+- **Emotes de 7TV, BTTV y FrankerFaceZ** en Twitch y Kick (los globales y los del canal), también los animados: se mueven en la escena, en la ventana y en el chat flotante. Sin cuentas.
+- **Contador de espectadores de todas las redes**: Twitch ya da su cifra (sin iniciar sesión), además de Kick, YouTube, TikTok y Starvios. Nueva fuente «TotalChatron · Espectadores» (botón «Añadir contador de espectadores») para ponerlo donde quieras.
+- **Encuestas multired** (pestaña Encuesta): pregunta, hasta 6 opciones y duración. Se vota desde cualquier red escribiendo 1, 2, 3… (o !2, !votar 2, el texto de la opción); un voto por persona, que se puede cambiar. Fuente «TotalChatron · Encuesta» con barras del color de cada red, cuenta atrás y ganador; aparece sola y se va al rato de cerrarla. Botón «Voto de prueba».
+- **Chat flotante**: ventanita sin bordes siempre encima (juegos en ventana o sin bordes, escritorio). Opacidad del fondo, A− / A+, «Diseño de escena» y «Fijar» (los clics la atraviesan; se suelta desde el panel). Se vuelve a abrir donde estaba al abrir OBS.
+- Guía: paso nuevo «Encuestas, chat flotante y emotes» (9 pasos) y novedades de la 1.0.
+
 ## 1.0.0-beta.3
 - Botón «Diseño de escena» en la ventana (pestañas Chat y En directo, y en la pantalla completa): el chat se ve con el mismo estilo y fondo que tienes elegidos para la escena. Se activa y desactiva con el mismo botón y se recuerda al volver a abrir OBS.
 

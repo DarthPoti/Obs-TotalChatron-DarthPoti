@@ -20,6 +20,7 @@
 #include <time.h>
 #include "hub.h"
 #include "emotes3p.h"
+#include "poll.h"
 #include "config.h"
 #include "chat-source.h"
 #include "version.h"
@@ -327,6 +328,7 @@ void tc_hub_push(const tc_msg_t *m)
 	speak = !u.filtered && voice_wants(&u);
 	pthread_mutex_unlock(&mtx);
 
+	tc_poll_message(m); /* votos de la encuesta (aunque el mensaje este filtrado) */
 	if (show)
 		tc_chat_sources_broadcast(m);
 	if (speak)
@@ -413,6 +415,7 @@ void tc_hub_init(void)
 void tc_hub_shutdown(void)
 {
 	tc_emotes3p_shutdown();
+	tc_poll_shutdown();
 	tc_conn_t *old[TC_MAX_CHANNELS] = {0};
 	pthread_mutex_lock(&mtx);
 	for (int i = 0; i < num_slots; i++) {
@@ -649,5 +652,31 @@ void tc_hub_test_message(int platform, int kind)
 					 : m.kind == TC_EV_PAID ? "Prueba.Pago"
 								: "Prueba.Chat");
 	m.amount_text = m.kind == TC_EV_PAID ? "5,00 EUR" : NULL;
+	tc_hub_push(&m);
+}
+
+/* Voto de prueba (panel, pestana Encuesta): alguien de una red al azar vota
+ * una opcion al azar y sale en el chat como mensaje de prueba */
+void tc_hub_test_vote(void)
+{
+	static const char *users[] = {"PixelPanda", "Clara Vega", "lucia.plays", "Toni_RS", "NachoGG", "Martazz"};
+	struct tc_ui_poll p;
+	tc_poll_get(&p);
+	if (p.state != TC_POLL_OPEN || p.num_options < 1)
+		return;
+	long n = os_atomic_inc_long(&test_n);
+	uint64_t r = os_gettime_ns() / 1000;
+	tc_msg_t m = {0};
+	m.platform = (tc_platform_t)(r % TC_PLATFORM_COUNT);
+	m.kind = TC_EV_CHAT;
+	m.flags = TC_F_TEST;
+	char id[48], text[4] = {0};
+	snprintf(id, sizeof(id), "prueba-%ld", n);
+	text[0] = (char)('1' + (int)((r / 7) % (uint64_t)p.num_options));
+	m.id = id;
+	m.user = (char *)users[n % 6];
+	m.user_id = id;
+	m.channel = "prueba";
+	m.text = text;
 	tc_hub_push(&m);
 }

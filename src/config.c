@@ -53,6 +53,8 @@ void tc_config_defaults(struct tc_config *c)
 	c->panel_px = 14;
 	c->live_px = 24;
 	c->prompt_mask = (1 << TC_PLATFORM_COUNT) - 1;
+	c->float_px = 16;
+	c->float_alpha = 55;
 	c->hide_commands = true;
 	c->hide_bots = true;
 	c->hide_links = false;
@@ -113,6 +115,10 @@ void tc_config_load(void)
 		if (c.prompt_mask == 0xF) /* ajustes de antes de Starvios: 0xF eran todas */
 			c.prompt_mask = (1 << TC_PLATFORM_COUNT) - 1;
 		GETB("panel_diseno_escena", panel_scene)
+		GETB("flotante_abierto", float_open)
+		GETI("flotante_letra", float_px, 10, 72)
+		GETI("flotante_opacidad", float_alpha, 0, 100)
+		GETS("flotante_posicion", float_geom)
 		GETB("ocultar_comandos", hide_commands)
 		GETB("ocultar_bots", hide_bots)
 		GETB("ocultar_enlaces", hide_links)
@@ -177,6 +183,10 @@ static void save(const struct tc_config *c)
 	obs_data_set_int(d, "directo_letra", c->live_px);
 	obs_data_set_int(d, "lectura_redes", c->prompt_mask);
 	obs_data_set_bool(d, "panel_diseno_escena", c->panel_scene);
+	obs_data_set_bool(d, "flotante_abierto", c->float_open);
+	obs_data_set_int(d, "flotante_letra", c->float_px);
+	obs_data_set_int(d, "flotante_opacidad", c->float_alpha);
+	obs_data_set_string(d, "flotante_posicion", c->float_geom);
 	obs_data_set_bool(d, "ocultar_comandos", c->hide_commands);
 	obs_data_set_bool(d, "ocultar_bots", c->hide_bots);
 	obs_data_set_bool(d, "ocultar_enlaces", c->hide_links);
@@ -218,6 +228,9 @@ static void set(const struct tc_config *in, bool persist)
 	c.panel_px = clampi(c.panel_px, 10, 40);
 	c.live_px = clampi(c.live_px, 12, 72);
 	c.prompt_mask = clampi(c.prompt_mask, 0, (1 << TC_PLATFORM_COUNT) - 1);
+	c.float_px = clampi(c.float_px, 10, 72);
+	c.float_alpha = clampi(c.float_alpha, 0, 100);
+	c.float_geom[sizeof(c.float_geom) - 1] = 0;
 	pthread_mutex_lock(&mtx);
 	cfg = c;
 	loaded = true;

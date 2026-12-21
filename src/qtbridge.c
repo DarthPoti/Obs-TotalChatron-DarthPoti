@@ -47,6 +47,7 @@ void tc_qt_init(void)
 			LOAD(raster_card, tc_raster_card_fn, "tc_raster_card");
 			LOAD(raster_free, tc_raster_free_fn, "tc_raster_free");
 			LOAD(raster_viewers, tc_raster_viewers_fn, "tc_raster_viewers");
+			LOAD(raster_poll, tc_raster_poll_fn, "tc_raster_poll");
 			LOAD(load_fonts, tc_raster_load_fonts_fn, "tc_raster_load_fonts");
 			LOAD(guide_show, ct_guide_qt_show_fn, "ct_guide_qt_show");
 			LOAD(menu_add, ct_codepoti_menu_add_fn, "ct_codepoti_menu_add");
@@ -71,6 +72,7 @@ void tc_qt_init(void)
 	fns.raster_card = tc_raster_card;
 	fns.raster_free = tc_raster_free;
 	fns.raster_viewers = tc_raster_viewers;
+	fns.raster_poll = tc_raster_poll;
 	fns.load_fonts = tc_raster_load_fonts;
 	fns.guide_show = ct_guide_qt_show;
 	fns.menu_add = ct_codepoti_menu_add;

@@ -4,19 +4,24 @@
 
 Multichat nativo para OBS de la gama Tron: el chat de **Twitch, Kick, YouTube, TikTok y Starvios** juntos en un panel dentro de OBS y en tu escena, sin fuentes de navegador y sin iniciar sesión.
 
-**Estado:** en desarrollo (fase 1, aún sin versión publicada). Probado en OBS 30 y pensado para OBS 33 en Windows, macOS y Linux.
+**Estado:** beta pública (1.0.0-beta). Probado en OBS 30 y pensado para OBS 33 en Windows, macOS y Linux.
 
 ## Qué hace
 - **Panel** en ventana aparte (se puede maximizar) y **panel acoplable** (Paneles › TotalChatron): todos los mensajes juntos con el color de su red, filtros por red, búsqueda, columna de actividad en pantallas anchas.
 - Con un clic en un mensaje: **destacarlo en la escena**, leerlo en voz alta, ocultarlo o silenciar a esa persona. «Pausar» congela la escena y la voz sin perder mensajes.
 - **Fuente en escena nativa** «TotalChatron · Chat»: 11 estilos y 18 fondos gama Tron con vista previa, emotes, animaciones de entrada y formatos columna (1080×1920) y teletipo.
+- **Emotes de 7TV, BTTV y FrankerFaceZ** (globales y del canal, también animados) además de los de cada red.
+- **Espectadores de todas las redes** (Twitch incluido): en la pantalla completa, encima del chat o en su propia fuente «TotalChatron · Espectadores».
+- **Encuestas multired**: tus espectadores votan desde cualquier red escribiendo 1, 2, 3… en el chat; fuente «TotalChatron · Encuesta» con barras del color de cada red.
+- **Chat flotante**: ventanita sin bordes siempre encima de juegos y escritorio, con opacidad y modo fijado (los clics la atraviesan).
 - **Voz**: lee el chat con las voces que ya trae tu ordenador (todo, solo eventos o solo mods y subs), con voz, velocidad, volumen y «Probar voz».
 - **Filtros**: comandos (!), bots conocidos, enlaces, palabras y usuarios bloqueados.
 - **Para otros plugins**: emite la señal global `totalchatron_message` con cada mensaje (la usará WelcomeTron).
 - Guía de uso al instalar y al actualizar, actualizador integrado y todo en **Herramientas › CodePoti › TotalChatron**.
 
 ## Redes y avisos
-- **Twitch**: chat público por IRC anónimo (oficial).
+- **Twitch**: chat público por IRC anónimo (oficial). La cifra de espectadores sale de api.ivr.fi (pública, sin cuenta).
+- **Emotes de 7TV, BTTV y FFZ**: de sus API públicas, sin cuenta.
 - **Kick, YouTube y TikTok** no tienen una forma oficial y gratuita de leer el chat: TotalChatron lo lee como lo hace su web (TikTok a través de Euler Stream). Si alguna red cambia, solo esa deja de funcionar hasta la siguiente versión y las demás siguen; el plugin lo avisa.
 - **Starvios** se lee sin cuenta, igual que su web enseña el chat a cualquiera (no oficial): chat con emotes e insignias, subs, raids, Starvies y espectadores. Opcional: con la clave `stv_` de tu app de Starvios (starvios.com/apps/developers, conectada a tu canal) salen también los follows y, si Starvios cambia su web, TotalChatron pasa solo a su API oficial.
 - TotalChatron solo **lee**: no escribe en el chat ni pide contraseñas.

@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include "chat.h"
 #include "chat-source.h"
+#include "extra-sources.h"
 #include "config.h"
 #include "hub.h"
 #include "voice.h"
@@ -247,6 +248,7 @@ bool obs_module_load(void)
 	tc_pin_module();
 	tc_qt_init();
 	tc_chat_source_register();
+	tc_extra_sources_register();
 	tc_config_load();
 	env_channels();
 	tc_hub_init();

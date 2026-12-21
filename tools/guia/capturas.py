@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # TotalChatron by DarthPoti - imagenes de la guia a partir de capturas reales
-# del panel en OBS (xvfb, env TOTALCHATRON_ABRIR_PANEL + TOTALCHATRON_PESTANA=0..5 -> tabN.png;
+# del panel en OBS (xvfb, env TOTALCHATRON_ABRIR_PANEL + TOTALCHATRON_PESTANA=0..7 -> tabN.png;
 # OBS en el idioma de la guia: Language= en global.ini).
 # Uso: python3 capturas.py <carpeta con capturas> <data/guia/xx>
 # Copyright (C) 2026 DarthPoti
@@ -24,7 +24,7 @@ def fit(img, box=None):
     return c.quantize(256)
 
 logo = Image.open(os.path.join(ROOT, 'assets/totalchatron-social-1280x640.png'))
-for n in ('paso-1', 'paso-8', 'novedades'):
+for n in ('paso-1', 'paso-9', 'novedades'):
     fit(logo).save(f'{out}/{n}.png')
 tab = lambda i: Image.open(f'{src}/tab{i}.png')
 fit(tab(3), (0, 0, 1280, 800)).save(f'{out}/paso-2.png')
@@ -34,4 +34,7 @@ fit(tab(0), (0, 0, 1280, 800)).save(f'{out}/paso-4.png')
 fit(tab(2), (0, 0, 1280, 800)).save(f'{out}/paso-5.png')
 fit(tab(4), (0, 0, 1280, 800)).save(f'{out}/paso-6.png')
 fit(tab(5), (0, 0, 1280, 800)).save(f'{out}/paso-7.png')
+# paso 8 (encuestas y chat flotante): pestana Encuesta con una encuesta abierta
+# (TOTALCHATRON_PESTANA=7 + TOTALCHATRON_ENCUESTA) -> tab7.png
+fit(tab(7), (0, 0, 1280, 800)).save(f'{out}/paso-8.png')
 print('listo', out)

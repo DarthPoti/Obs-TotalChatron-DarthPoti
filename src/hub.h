@@ -27,5 +27,6 @@ bool tc_hub_hide(uint64_t seq);
 bool tc_hub_mute_user(uint64_t seq);
 bool tc_hub_speak(uint64_t seq);
 void tc_hub_test_message(int platform, int kind);
+void tc_hub_test_vote(void);
 /* Texto a leer en voz alta (lo pone voice.c; NULL = sin voz) */
 extern void (*tc_hub_voice_say)(const char *text, int rate, int volume);

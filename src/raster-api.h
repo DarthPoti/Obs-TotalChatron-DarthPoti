@@ -20,7 +20,7 @@ extern "C" {
 #define TC_UI_API
 #endif
 
-#define TC_RASTER_ABI 2
+#define TC_RASTER_ABI 3
 
 struct tc_raster_emote_in {
 	size_t start, len; /* bytes dentro de text */
@@ -79,6 +79,24 @@ struct tc_raster_viewers_in {
 TC_UI_API int tc_raster_viewers(int abi, const struct tc_raster_viewers_in *in, struct tc_raster_out *out);
 typedef int (*tc_raster_viewers_fn)(int abi, const struct tc_raster_viewers_in *in, struct tc_raster_out *out);
 /* Registra las letras .ttf/.otf de una carpeta (UTF-8). Devuelve cuantas. */
+/* Encuesta multired (fuente «TotalChatron · Encuesta» y panel) */
+struct tc_raster_poll_in {
+	const struct tc_raster_style *style; /* usa id, font_px, bg, text, radius */
+	int width;            /* ancho de la tarjeta */
+	const char *title;    /* "ENCUESTA" (traducido) */
+	const char *question;
+	int num_options;      /* 2-6 */
+	const char *options[6];
+	float frac[6];        /* largo de cada barra (0-1; animado por quien llama) */
+	int votes[6][5];      /* votos por opcion y red (tc_platform_t) */
+	int total;
+	const char *footer;   /* "Escribe 1, 2, 3... en el chat" o "Resultados" */
+	const char *timer;    /* "0:45", "" */
+	const char *votes_text; /* "23 votos" */
+	int winner;           /* opcion ganadora resaltada (-1 = ninguna) */
+};
+TC_UI_API int tc_raster_poll(int abi, const struct tc_raster_poll_in *in, struct tc_raster_out *out);
+typedef int (*tc_raster_poll_fn)(int abi, const struct tc_raster_poll_in *in, struct tc_raster_out *out);
 TC_UI_API int tc_raster_load_fonts(int abi, const char *dir);
 typedef int (*tc_raster_load_fonts_fn)(int abi, const char *dir);
 
