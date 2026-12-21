@@ -34,6 +34,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QScreen>
 #include <QWindow>
 #include <QMenu>
@@ -147,15 +148,25 @@ struct Msg {
 	std::shared_ptr<QTextDocument> doc[NUM_SLOTS]; /* maquetado para doc_w y doc_px */
 	int doc_w[NUM_SLOTS] = {-1, -1, -1, -1, -1};
 	int doc_px[NUM_SLOTS] = {0, 0, 0, 0, 0};
+	/* tarjeta con el diseno de la escena (boton «Diseno de escena») */
+	QImage card[NUM_SLOTS];
+	int card_key[NUM_SLOTS] = {0, 0, 0, 0, 0}; /* ancho + letra + estilo con que se dibujo */
 	void dirty()
 	{
-		for (int i = 0; i < NUM_SLOTS; i++)
+		for (int i = 0; i < NUM_SLOTS; i++) {
 			doc_w[i] = -1;
+			card_key[i] = 0;
+		}
 	}
 };
 
 /* Tamano de letra de las listas (Ajustes del panel; A- / A+ o Ctrl + rueda) */
 int g_panel_px = 14, g_live_px = 24;
+/* «Diseno de escena»: el chat de la ventana (Chat, En directo y pantalla
+ * completa) se dibuja con el estilo y el fondo elegidos para la escena */
+bool g_scene_look = false;
+QByteArray g_scene_style = "tactico", g_scene_bg = "placa";
+int g_look_gen = 1; /* sube cada vez que cambia el diseno */
 
 /* Un solo almacen para la ventana y el panel acoplable. Pide al nucleo los
  * mensajes nuevos cada 150 ms. Nunca se destruye (vive lo que OBS). */
@@ -205,6 +216,7 @@ public:
 	Listeners<> on_status;
 	Listeners<> on_emote;
 	Listeners<> on_font;
+	Listeners<> on_look; /* cambio de «Diseno de escena» o de estilo */
 
 	void emote_wanted(const std::string &url)
 	{
@@ -237,6 +249,9 @@ private:
 		A->get_config(&c);
 		g_panel_px = c.panel_px;
 		g_live_px = c.live_px;
+		g_scene_look = c.panel_scene;
+		g_scene_style = QByteArray(c.style);
+		g_scene_bg = QByteArray(c.background);
 		connect(&timer, &QTimer::timeout, this, [this]() { poll(); });
 		timer.start(150);
 		poll();
@@ -460,11 +475,91 @@ public:
 		return d.get();
 	}
 	int text_w(const QStyleOptionViewItem &opt) const { return std::max(80, opt.rect.width() - 24); }
+	bool scene() const { return g_scene_look && (slot == SLOT_CHAT || slot == SLOT_LIVE || slot == SLOT_PROMPT); }
+	int card_gap() const { return std::max(4, px * 6 / 17); }
+	/* Tarjeta del mensaje dibujada igual que en la fuente de la escena */
+	const QImage &card_for(Msg *m, int w) const
+	{
+		const int key = (w * 131 + px) * 977 + g_look_gen;
+		if (m->card_key[slot] == key)
+			return m->card[slot];
+		const tc_ui_msg &u = m->m;
+		tc_raster_style rs = {};
+		rs.id = g_scene_style.constData();
+		rs.background = g_scene_bg.constData();
+		rs.width = w;
+		rs.font_px = px;
+		rs.pad_x = std::max(4, 11 * px / 17);
+		rs.pad_y = std::max(3, 7 * px / 17);
+		rs.radius = 6;
+		rs.bg = 0xE011161D;
+		rs.text = 0xFFE6EBF0;
+		rs.font_body = "Inter";
+		rs.font_label = "Oswald";
+		QByteArray lab;
+		uint32_t lab_col = 0xFF3E8FD6;
+		if (u.flags & TC_F_HIGHLIGHT) {
+			lab = T("Etiqueta.Destacado").toUtf8();
+			lab_col = 0xFFE9B949;
+		} else if (u.kind == TC_EV_PAID) {
+			lab = T(u.platform == TC_TIKTOK ? "Etiqueta.Regalo" : "Etiqueta.Apoyo").toUtf8();
+			lab_col = 0xFFE9B949;
+		} else if (u.kind == TC_EV_NOTICE) {
+			lab = T("Etiqueta.Aviso").toUtf8();
+		}
+		QByteArray hhmm = QDateTime::fromMSecsSinceEpoch(u.time_ms).toString("HH:mm").toUtf8();
+		tc_raster_emote_in em[TC_UI_MAX_EMOTES];
+		const int ne = std::min(u.num_emotes, (int)TC_UI_MAX_EMOTES);
+		for (int i = 0; i < ne; i++) {
+			em[i].start = (size_t)u.emotes[i].start;
+			em[i].len = (size_t)u.emotes[i].len;
+		}
+		tc_raster_in in = {};
+		in.platform = u.platform;
+		in.kind = u.kind;
+		in.flags = u.flags;
+		in.user = u.user;
+		in.color = u.color[0] ? u.color : nullptr;
+		in.text = u.text;
+		in.amount = u.amount[0] ? u.amount : nullptr;
+		in.time = hhmm.constData();
+		in.label = lab.isEmpty() ? nullptr : lab.constData();
+		in.label_color = lab_col;
+		in.emotes = ne ? em : nullptr;
+		in.num_emotes = ne;
+		in.style = &rs;
+		tc_raster_out out = {};
+		QImage img;
+		if (tc_raster_card(TC_RASTER_ABI, &in, &out) && out.rgba && out.width > 0 && out.height > 0) {
+			img = QImage(out.rgba, out.width, out.height, out.stride, QImage::Format_RGBA8888_Premultiplied).copy();
+			/* emotes encima, en el hueco que deja la tarjeta */
+			auto *st = Store::get();
+			QPainter p(&img);
+			p.setRenderHint(QPainter::SmoothPixmapTransform);
+			for (int i = 0; i < ne && i < out.num_emotes; i++) {
+				auto it = st->emotes.find(u.emotes[i].url);
+				if (it != st->emotes.end() && !it->second.isNull())
+					p.drawImage(QRectF(out.emotes[i].x, out.emotes[i].y, out.emotes[i].w, out.emotes[i].h),
+						    it->second);
+				else
+					st->emote_wanted(u.emotes[i].url);
+			}
+		}
+		tc_raster_free(&out);
+		m->card[slot] = img;
+		m->card_key[slot] = key;
+		return m->card[slot];
+	}
 	QSize sizeHint(const QStyleOptionViewItem &opt, const QModelIndex &idx) const override
 	{
 		Msg *m = model->at(idx);
 		if (!m)
 			return QSize(0, 0);
+		if (scene()) {
+			const QImage &c = card_for(m, text_w(opt));
+			if (!c.isNull())
+				return QSize(opt.rect.width(), c.height() + card_gap());
+		}
 		QTextDocument *d = doc_for(m, text_w(opt));
 		const int pad = compact ? 8 : std::max(12, px * 12 / 14);
 		return QSize(opt.rect.width(), int(d->size().height()) + pad);
@@ -477,6 +572,19 @@ public:
 		p->save();
 		QRect r = opt.rect;
 		bool sel = opt.state & QStyle::State_Selected;
+		if (scene()) {
+			const QImage &c = card_for(m, text_w(opt));
+			if (!c.isNull()) {
+				p->fillRect(r, QColor("#11161d"));
+				if (sel)
+					p->fillRect(r, QColor(31, 58, 102, 150));
+				if (m->m.hidden || m->m.filtered)
+					p->setOpacity(0.38);
+				p->drawImage(r.left() + 12, r.top() + card_gap() / 2, c);
+				p->restore();
+				return;
+			}
+		}
 		bool event = m->m.kind != TC_EV_CHAT || (m->m.flags & TC_F_HIGHLIGHT);
 		QColor bg = sel ? QColor("#1f3a66") : event ? QColor("#18202b") : QColor("#11161d");
 		p->fillRect(r, bg);
@@ -506,6 +614,12 @@ public:
 		delegate = new ChatDelegate(&model, compact, sl, this);
 		delegate->px = font_px();
 		Store::get()->on_font.add(this, [this]() { set_px(font_px()); });
+		Store::get()->on_look.add(this, [this]() {
+			model.relayout();
+			doItemsLayout();
+			if (follow)
+				scrollToBottom();
+		});
 		setModel(&model);
 		setItemDelegate(delegate);
 		setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
@@ -625,6 +739,51 @@ QWidget *font_buttons(bool live)
 	return w;
 }
 
+/* Lee del nucleo el estilo de la escena y el boton «Diseno de escena»; si algo
+ * cambia, las listas se vuelven a dibujar */
+void sync_look()
+{
+	tc_config c;
+	A->get_config(&c);
+	QByteArray st(c.style), bg(c.background);
+	if (c.panel_scene == g_scene_look && st == g_scene_style && bg == g_scene_bg)
+		return;
+	g_scene_look = c.panel_scene;
+	g_scene_style = st;
+	g_scene_bg = bg;
+	g_look_gen++;
+	Store::get()->on_look();
+}
+
+/* Boton «Diseno de escena» (Chat, En directo y pantalla completa: todos a la vez) */
+QPushButton *scene_button()
+{
+	auto *b = new QPushButton(T("Panel.DisenoEscena"));
+	b->setObjectName("chip");
+	b->setCheckable(true);
+	b->setChecked(g_scene_look);
+	b->setCursor(Qt::PointingHandCursor);
+	b->setToolTip(T("Panel.DisenoEscenaAyuda"));
+	b->setStyleSheet("QPushButton:checked{background:#3e8fd6;color:#fff;border-color:#3e8fd6;}");
+	QObject::connect(b, &QPushButton::toggled, b, [](bool on) {
+		tc_config c;
+		A->get_config(&c);
+		if (c.panel_scene == on)
+			return;
+		c.panel_scene = on;
+		A->set_config(&c);
+		sync_look();
+	});
+	QPointer<QPushButton> pb(b);
+	Store::get()->on_look.add(b, [pb]() {
+		if (pb && pb->isChecked() != g_scene_look) {
+			QSignalBlocker blk(pb);
+			pb->setChecked(g_scene_look);
+		}
+	});
+	return b;
+}
+
 /* ------------------------------------------------------------ piezas comunes */
 
 QLabel *section(const QString &t)
@@ -725,6 +884,7 @@ public:
 			connect(net[i], &QPushButton::toggled, this, [this]() { nets_changed(); });
 		}
 		top->addStretch(1);
+		top->addWidget(scene_button());
 		top->addWidget(font_buttons(true));
 		auto *close_btn = new QPushButton("✕");
 		close_btn->setObjectName("chip");
@@ -983,6 +1143,7 @@ private:
 		search->setClearButtonEnabled(true);
 		search->setFixedWidth(220);
 		top->addWidget(search);
+		top->addWidget(scene_button());
 		top->addWidget(font_buttons(false));
 		mv->addLayout(top);
 		list = new ChatList(SLOT_CHAT, false, nullptr);
@@ -1532,6 +1693,7 @@ private:
 		auto *top = new QHBoxLayout();
 		auto *filters = new FilterBar(false);
 		top->addWidget(filters, 1);
+		top->addWidget(scene_button());
 		top->addWidget(font_buttons(true));
 		auto *full = new QPushButton(T("Panel.PantallaCompleta"));
 		full->setToolTip(T("Panel.PantallaCompletaAyuda"));
@@ -1779,6 +1941,7 @@ public:
 	/* Vista previa con el mismo dibujo que la fuente en escena */
 	void update_preview(const tc_config &c)
 	{
+		sync_look(); /* el chat con «Diseno de escena» sigue al estilo elegido */
 		const int W = 440, H = 520;
 		QImage img(W, H, QImage::Format_RGBA8888_Premultiplied);
 		QPainter p(&img);

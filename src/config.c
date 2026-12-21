@@ -112,6 +112,7 @@ void tc_config_load(void)
 		GETI("lectura_redes", prompt_mask, 0, (1 << TC_PLATFORM_COUNT) - 1)
 		if (c.prompt_mask == 0xF) /* ajustes de antes de Starvios: 0xF eran todas */
 			c.prompt_mask = (1 << TC_PLATFORM_COUNT) - 1;
+		GETB("panel_diseno_escena", panel_scene)
 		GETB("ocultar_comandos", hide_commands)
 		GETB("ocultar_bots", hide_bots)
 		GETB("ocultar_enlaces", hide_links)
@@ -175,6 +176,7 @@ static void save(const struct tc_config *c)
 	obs_data_set_int(d, "panel_letra", c->panel_px);
 	obs_data_set_int(d, "directo_letra", c->live_px);
 	obs_data_set_int(d, "lectura_redes", c->prompt_mask);
+	obs_data_set_bool(d, "panel_diseno_escena", c->panel_scene);
 	obs_data_set_bool(d, "ocultar_comandos", c->hide_commands);
 	obs_data_set_bool(d, "ocultar_bots", c->hide_bots);
 	obs_data_set_bool(d, "ocultar_enlaces", c->hide_links);

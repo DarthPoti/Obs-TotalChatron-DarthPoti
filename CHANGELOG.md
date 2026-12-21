@@ -1,5 +1,8 @@
 # Historial de TotalChatron by DarthPoti
 
+## 1.0.0-beta.3
+- Botón «Diseño de escena» en la ventana (pestañas Chat y En directo, y en la pantalla completa): el chat se ve con el mismo estilo y fondo que tienes elegidos para la escena. Se activa y desactiva con el mismo botón y se recuerda al volver a abrir OBS.
+
 ## 1.0.0-beta.2
 - Guía: paso nuevo «Starvios: con tu usuario», con captura, que explica cómo añadirlo solo con el usuario y cómo crear la clave opcional para los follows.
 - Portada y guía con Starvios entre las redes.

@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define TC_UI_ABI 2
+#define TC_UI_ABI 3
 #define TC_UI_MAX_EMOTES 8
 
 struct tc_ui_emote {
