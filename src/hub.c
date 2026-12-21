@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <time.h>
 #include "hub.h"
+#include "emotes3p.h"
 #include "config.h"
 #include "chat-source.h"
 #include "version.h"
@@ -411,6 +412,7 @@ void tc_hub_init(void)
 
 void tc_hub_shutdown(void)
 {
+	tc_emotes3p_shutdown();
 	tc_conn_t *old[TC_MAX_CHANNELS] = {0};
 	pthread_mutex_lock(&mtx);
 	for (int i = 0; i < num_slots; i++) {

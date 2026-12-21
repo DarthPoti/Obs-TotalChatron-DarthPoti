@@ -7,6 +7,7 @@
  * navegador, solo lectura y sin cuenta. No es oficial y puede cambiar: el
  * usuario lo ve avisado en la interfaz. */
 #include "conn-internal.h"
+#include "emotes3p.h"
 #include "http.h"
 #include "version.h"
 #include <obs-data.h>
@@ -49,6 +50,12 @@ static long long kick_chatroom_id(tc_conn_t *c, char *slug, size_t slen, char *e
 		obs_data_t *room = d ? obs_data_get_obj(d, "chatroom") : NULL;
 		if (room)
 			id = obs_data_get_int(room, "id");
+		long long uid = d ? obs_data_get_int(d, "user_id") : 0;
+		if (uid > 0) { /* emotes de 7TV del canal */
+			char s_uid[32];
+			snprintf(s_uid, sizeof(s_uid), "%lld", uid);
+			tc_emotes3p_channel(TC_KICK, c->channel, s_uid);
+		}
 		obs_data_release(room);
 		obs_data_release(d);
 		if (!id)

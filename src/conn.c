@@ -2,6 +2,7 @@
  * Copyright (C) 2026 DarthPoti
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "conn-internal.h"
+#include "emotes3p.h"
 #include <util/bmem.h>
 #include <util/base.h>
 #include <util/platform.h>
@@ -86,6 +87,7 @@ void tc_conn_emit(tc_conn_t *c, tc_msg_t *m)
 {
 	m->platform = c->platform;
 	m->channel = c->channel;
+	tc_emotes3p_apply(m);
 	pthread_mutex_lock(&c->mtx);
 	if (!tc_conn_stopping(c) && c->cb)
 		c->cb(c->data, m);

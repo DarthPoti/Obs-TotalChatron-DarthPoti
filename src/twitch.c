@@ -2,6 +2,9 @@
  * Copyright (C) 2026 DarthPoti
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "conn-internal.h"
+#include "emotes3p.h"
+#include "http.h"
+#include "version.h"
 #include <util/bmem.h>
 #include <util/dstr.h>
 #include <util/platform.h>
@@ -166,6 +169,9 @@ static bool handle_line(tc_conn_t *c, tc_ws_t *ws, const char *line, size_t len)
 			m.user = tc_strndup(prefix, bang ? (size_t)(bang - prefix) : prefix_len);
 		}
 		m.user_id = tag_get(tags, tags_len, "user-id");
+		char *room = tag_get(tags, tags_len, "room-id");
+		tc_emotes3p_channel(TC_TWITCH, c->channel, room);
+		bfree(room);
 		m.color = tag_get(tags, tags_len, "color");
 		if (m.color && !*m.color) {
 			bfree(m.color);
@@ -232,6 +238,24 @@ static bool handle_line(tc_conn_t *c, tc_ws_t *ws, const char *line, size_t len)
 	return true;
 }
 
+/* Espectadores de Twitch sin iniciar sesion: api.ivr.fi (publica, la usan
+ * muchos bots). -1 si no esta en directo o no responde. */
+static long long twitch_viewers(const char *chan)
+{
+	struct dstr url = {0};
+	dstr_printf(&url, "https://api.ivr.fi/v2/twitch/user?login=%s", chan);
+	long status = 0;
+	char *body = tc_http("GET", url.array, "Accept: application/json\r\nUser-Agent: " TC_USER_AGENT, NULL, &status);
+	dstr_free(&url);
+	long long v = -1;
+	const char *st = status == 200 && body ? strstr(body, "\"stream\":{") : NULL;
+	const char *p = st ? strstr(st, "\"viewersCount\":") : NULL;
+	if (p)
+		v = atoll(p + strlen("\"viewersCount\":"));
+	bfree(body);
+	return v;
+}
+
 void tc_run_twitch(tc_conn_t *c)
 {
 	char chan[128];
@@ -262,7 +286,7 @@ void tc_run_twitch(tc_conn_t *c)
 		dstr_printf(&join, "JOIN #%s", chan);
 		tc_ws_send_text(ws, join.array);
 		dstr_free(&join);
-		uint64_t last = os_gettime_ns();
+		uint64_t last = os_gettime_ns(), next_viewers = 0;
 		bool ok = true;
 		while (ok && !tc_conn_stopping(c)) {
 			char *msg = NULL;
@@ -271,6 +295,10 @@ void tc_run_twitch(tc_conn_t *c)
 			if (r < 0)
 				break;
 			uint64_t now = os_gettime_ns();
+			if (now >= next_viewers) { /* cada minuto */
+				next_viewers = now + 60000000000ULL;
+				tc_conn_viewers(c, twitch_viewers(chan));
+			}
 			if (r == 0) {
 				/* Twitch manda PING cada ~5 min; si en 6 min nada, reconectar */
 				if (now - last > 360000000000ULL)
