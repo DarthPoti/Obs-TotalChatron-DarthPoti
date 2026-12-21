@@ -555,7 +555,8 @@ public:
 	int text_w(const QStyleOptionViewItem &opt) const { return std::max(80, opt.rect.width() - 24); }
 	bool scene() const
 	{
-		return g_scene_look && (slot == SLOT_CHAT || slot == SLOT_LIVE || slot == SLOT_PROMPT || slot == SLOT_FLOAT);
+		return g_scene_look && (slot == SLOT_CHAT || slot == SLOT_LIVE || slot == SLOT_PROMPT || slot == SLOT_FLOAT ||
+					slot == SLOT_DOCK);
 	}
 	int card_gap() const { return std::max(4, px * 6 / 17); }
 	/* Tarjeta del mensaje dibujada igual que en la fuente de la escena */
@@ -2730,6 +2731,9 @@ public:
 		auto *foot = new QHBoxLayout();
 		voice = new QCheckBox(T("Pestana.Voz"));
 		foot->addWidget(voice);
+		auto *scene = scene_button();
+		scene->setText(T("Flotante.Escena"));
+		foot->addWidget(scene);
 		foot->addStretch(1);
 		foot->addWidget(font_buttons(false));
 		auto *end = new QPushButton("↓");
