@@ -4,7 +4,7 @@
 
 Multichat nativo para OBS de la gama Tron: el chat de **Twitch, Kick, YouTube, TikTok y Starvios** juntos en un panel dentro de OBS y en tu escena, sin fuentes de navegador y sin iniciar sesión.
 
-**Estado:** beta pública (1.0.0-beta). Probado en OBS 30 y pensado para OBS 33 en Windows, macOS y Linux.
+**Estado:** versión estable 1.0.0. Probado en OBS 30 y pensado para OBS 33 en Windows, macOS y Linux.
 
 ## Qué hace
 - **Panel** en ventana aparte (se puede maximizar) y **panel acoplable** (Paneles › TotalChatron): todos los mensajes juntos con el color de su red, filtros por red, búsqueda, columna de actividad en pantallas anchas.

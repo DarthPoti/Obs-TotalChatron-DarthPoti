@@ -1,5 +1,16 @@
 # Historial de TotalChatron by DarthPoti
 
+## 1.0.0
+Primera versión estable. Reúne todo lo de las betas:
+- Chat de **Twitch, Kick, YouTube, TikTok y Starvios** juntos, sin cuentas ni fuentes de navegador.
+- Panel en ventana aparte y panel acoplable, con «Diseño de escena», pestaña «En directo» y lectura a pantalla completa.
+- Fuente «TotalChatron · Chat» con 11 estilos y 18 fondos, emotes de cada red y de **7TV, BTTV y FrankerFaceZ** (también animados).
+- **Espectadores de todas las redes** (Twitch incluido) y fuente «TotalChatron · Espectadores».
+- **Encuestas multired**: se vota escribiendo 1, 2, 3… en cualquier chat; fuente «TotalChatron · Encuesta».
+- **Chat flotante** siempre encima, con opacidad y modo fijado.
+- Voz con las voces del sistema, filtros, destacar en escena y señal para otros plugins gama Tron.
+- Instalador de Windows para **OBS 30 o más nuevo, también OBS 34**: con OBS 30, 31 y 32 el plugin ya aparece (las betas lo dejaban en una carpeta que esas versiones no miran).
+
 ## 1.0.0-beta.4
 - **Emotes de 7TV, BTTV y FrankerFaceZ** en Twitch y Kick (los globales y los del canal), también los animados: se mueven en la escena, en la ventana y en el chat flotante. Sin cuentas.
 - **Contador de espectadores de todas las redes**: Twitch ya da su cifra (sin iniciar sesión), además de Kick, YouTube, TikTok y Starvios. Nueva fuente «TotalChatron · Espectadores» (botón «Añadir contador de espectadores») para ponerlo donde quieras.
