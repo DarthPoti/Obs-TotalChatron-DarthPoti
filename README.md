@@ -29,6 +29,7 @@ Multichat nativo para OBS de la gama Tron: el chat de **Twitch, Kick, YouTube, T
 ## Instalación
 - **Windows**: ejecuta `TotalChatron-<versión>-windows-x64-instalador.exe` con OBS cerrado. Se instala en `C:\ProgramData\obs-studio\plugins\totalchatron\` (si usas OBS portátil, elige esa opción en el instalador).
   - A mano con el zip de Windows: copia `obs-plugins\64bit\totalchatron.dll` a `C:\ProgramData\obs-studio\plugins\totalchatron\` y el contenido de `data\obs-plugins\totalchatron\` a `C:\ProgramData\obs-studio\plugins\totalchatron\data\`.
+  - Con OBS 30, 31 o 32 el instalador deja además una copia en `C:\ProgramData\obs-studio\plugins\totalchatron\bin\64bit\`, que es donde lo buscan esas versiones (a mano: copia ahí también `totalchatron.dll`). Cuando actualices a OBS 33 o 34 se usa la carpeta nueva y la copia sobra; el siguiente instalador la quita.
 - **macOS**: descomprime el zip de Mac y abre `instalar.command`.
 - **Linux**: copia la carpeta `totalchatron` del `.tar.gz` a `~/.config/obs-studio/plugins/`. Para la voz instala `speech-dispatcher` (o `espeak-ng`).
 
