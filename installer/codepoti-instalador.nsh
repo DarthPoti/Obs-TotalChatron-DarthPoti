@@ -1,13 +1,22 @@
-; CodePoti · instalador común de la gama Tron (NSIS) · V1.0
+; CodePoti · instalador común de la gama Tron (NSIS) · V1.1
 ; by DarthPoti · Copyright (C) 2026 DarthPoti
 ; SPDX-License-Identifier: GPL-3.0-or-later
 ;
-; Instala el plugin en la ruta NUEVA de OBS (obligatoria desde OBS 34):
-;   C:\ProgramData\obs-studio\plugins\<id>\<id>.dll   (+ sus DLL)
-;   C:\ProgramData\obs-studio\plugins\<id>\data\...
-; o, con OBS portátil:  <carpeta de OBS>\plugins\<id>\...
-; y borra la copia ANTIGUA de Program Files (obs-plugins\64bit + data\obs-plugins\<id>)
-; y la de ProgramData\...\<id>\bin\64bit si la hubiera.
+; Dónde busca plugins cada OBS en Windows (comprobado en el código de OBS 30.2.3, 32.0.0 y 33.0.0):
+;   OBS 30-32: C:\ProgramData\obs-studio\plugins\<id>\bin\64bit\<id>.dll  (+ data\)
+;              y Program Files\obs-studio\obs-plugins\64bit (+ data\obs-plugins\<id>)
+;   OBS 33+  : C:\ProgramData\obs-studio\plugins\<id>\<id>.dll  (+ data\)   <- ruta NUEVA, la única en OBS 34
+;              las de arriba siguen cargando como «Legacy» y OBS se las SALTA si el plugin ya cargó de la nueva
+;   Portátil : OBS 33+ <OBS>\plugins\<id>\<id>.dll ; OBS 30-32 solo <OBS>\obs-plugins\64bit
+;
+; Qué hace este instalador:
+;   - Copia SIEMPRE en la ruta nueva (sirve para OBS 33, 34 y siguientes).
+;   - Si el OBS instalado es 30-32 (o no se sabe), copia además el módulo en bin\64bit (los datos se comparten),
+;     para que funcione ya y siga funcionando cuando actualice OBS. En OBS 33+ nunca carga dos veces.
+;   - Con OBS 33 o más, quita la copia bin\64bit que ya no hace falta.
+;   - Quita la copia antigua de Program Files (obs-plugins\64bit + data\obs-plugins\<id>) y su entrada
+;     antigua de «Programas» (los instaladores viejos la dejaban en la vista de 32 bits).
+;   - Cada plugin lleva su propia libvosk.dll en su carpeta (todas la misma versión: 0.3.45).
 ;
 ; Cada plugin define ANTES de incluir este archivo:
 ;   !define CP_ID      "censortron"          ; nombre de la DLL y de la carpeta
@@ -15,10 +24,11 @@
 ;   !define CP_FRASE   "el plugin de OBS que censura palabras en directo"
 ;   !define CP_VOSK                          ; (opcional) si lleva libvosk.dll
 ;   !define CP_TERCEROS                      ; (opcional) si lleva TERCEROS.md
-;   !macro CP_ARCHIVOS_EXTRA ... !macroend   ; (opcional) archivos sueltos más (p. ej. tiktron-render.exe)
+;   !macro CP_ARCHIVOS_EXTRA ... !macroend   ; (opcional) archivos sueltos más junto a la DLL (p. ej. tiktron-render.exe)
+;   !macro CP_BORRAR_ANTIGUOS_EXTRA ... !macroend ; (opcional) borrar esos sueltos de la carpeta antigua ($R0 = raíz)
 ; y se compila igual que hasta ahora:
 ;   makensis -DVERSION=x.y.z -DPKG=<paquete> -DOUTFILE=<exe> <id>.nsi
-; El paquete (PKG) NO cambia: obs-plugins\64bit\*.dll + data\obs-plugins\<id>\ + LICENSE.
+; El paquete (PKG) NO cambia: obs-plugins\64bit\* + data\obs-plugins\<id>\ + LICENSE.
 
 Unicode true
 !include "MUI2.nsh"
@@ -41,6 +51,7 @@ ${UnStrLoc}
 !endif
 !define CP_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${CP_NOMBRE}"
 !define CP_DESINST "desinstalar-${CP_ID}.exe"
+!define CP_INI "codepoti-instalacion.ini"
 
 Name "${CP_NOMBRE} by DarthPoti ${VERSION}"
 OutFile "${OUTFILE}"
@@ -59,7 +70,8 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 
 Var Portatil        ; 0 = OBS normal, 1 = OBS portátil
-Var CarpetaOBS      ; carpeta de OBS portátil elegida
+Var CarpetaOBS      ; carpeta raíz de OBS (la que tiene bin, data...)
+Var OBSMayor        ; versión mayor de OBS (0 = no se sabe)
 Var RadioNormal
 Var RadioPortatil
 
@@ -73,7 +85,7 @@ Var RadioPortatil
 !define MUI_HEADERIMAGE_BITMAP "${__FILEDIR__}\instalador-cabecera.bmp"
 !define MUI_HEADERIMAGE_UNBITMAP "${__FILEDIR__}\instalador-cabecera.bmp"
 !define MUI_WELCOMEPAGE_TITLE "${CP_NOMBRE} by DarthPoti ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "Este asistente instalará ${CP_NOMBRE}, ${CP_FRASE}.$\r$\n$\r$\nSi OBS está abierto, te pedirá que lo cierres antes de copiar los archivos."
+!define MUI_WELCOMEPAGE_TEXT "Este asistente instalará ${CP_NOMBRE}, ${CP_FRASE}.$\r$\n$\r$\nSirve para OBS Studio 30 o más nuevo, también para OBS 34.$\r$\n$\r$\nSi OBS está abierto, te pedirá que lo cierres antes de copiar los archivos."
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Abrir OBS Studio"
 !define MUI_FINISHPAGE_RUN_FUNCTION CP_AbrirOBS
@@ -115,6 +127,41 @@ Page custom CP_PaginaTipo CP_PaginaTipoSalir
     ${EndIf}
 !macroend
 
+; ---------- dónde está OBS y qué versión tiene ----------
+Function CP_BuscarOBS
+  ${If} $Portatil == 1
+    Return
+  ${EndIf}
+  SetRegView 64
+  ReadRegStr $0 HKLM "SOFTWARE\OBS Studio" ""
+  ${If} $0 == ""
+    SetRegView 32
+    ReadRegStr $0 HKLM "SOFTWARE\OBS Studio" ""
+    SetRegView 64
+  ${EndIf}
+  ${If} $0 != ""
+  ${AndIf} ${FileExists} "$0\bin\64bit\obs64.exe"
+    StrCpy $CarpetaOBS $0
+  ${Else}
+    StrCpy $CarpetaOBS "$PROGRAMFILES64\obs-studio"
+  ${EndIf}
+FunctionEnd
+
+Function CP_VersionOBS
+  StrCpy $OBSMayor 0
+  ClearErrors
+  GetDLLVersion "$CarpetaOBS\bin\64bit\obs.dll" $0 $1
+  ${If} ${Errors}
+    ClearErrors
+    GetDLLVersion "$CarpetaOBS\bin\64bit\obs64.exe" $0 $1
+  ${EndIf}
+  ${IfNot} ${Errors}
+    IntOp $OBSMayor $0 >> 16
+    IntOp $OBSMayor $OBSMayor & 0xFFFF
+  ${EndIf}
+  DetailPrint "OBS Studio encontrado en $CarpetaOBS (versión mayor: $OBSMayor; 0 = no se sabe)"
+FunctionEnd
+
 Function .onInit
   SetShellVarContext all
   SetRegView 64
@@ -128,7 +175,6 @@ Function .onInit
   ${IfNot} ${Errors}
     StrCpy $Portatil 1
     StrCpy $CarpetaOBS $1
-    StrCpy $INSTDIR "$CarpetaOBS\plugins\${CP_ID}"
   ${EndIf}
 FunctionEnd
 
@@ -139,11 +185,11 @@ Function CP_PaginaTipo
   Pop $0
   ${NSD_CreateRadioButton} 0 10u 100% 12u "OBS Studio instalado normal (recomendado)"
   Pop $RadioNormal
-  ${NSD_CreateLabel} 12u 24u 95% 20u "Se instala en C:\ProgramData\obs-studio\plugins\${CP_ID}, la carpeta que pide OBS 33 y siguientes."
+  ${NSD_CreateLabel} 12u 24u 95% 20u "Se instala en C:\ProgramData\obs-studio\plugins\${CP_ID}, la carpeta de OBS 33, 34 y siguientes."
   Pop $0
   ${NSD_CreateRadioButton} 0 52u 100% 12u "OBS Studio portátil (en una carpeta o un USB)"
   Pop $RadioPortatil
-  ${NSD_CreateLabel} 12u 66u 95% 20u "Se instala dentro de la carpeta de tu OBS portátil, en plugins\${CP_ID}."
+  ${NSD_CreateLabel} 12u 66u 95% 20u "Se instala dentro de la carpeta de tu OBS portátil."
   Pop $0
   ${If} $Portatil == 1
     ${NSD_Check} $RadioPortatil
@@ -159,7 +205,6 @@ Function CP_PaginaTipoSalir
     StrCpy $Portatil 1
   ${Else}
     StrCpy $Portatil 0
-    StrCpy $INSTDIR "$APPDATA\obs-studio\plugins\${CP_ID}"
   ${EndIf}
 FunctionEnd
 
@@ -177,21 +222,17 @@ Function .onVerifyInstDir
 FunctionEnd
 
 Function CP_AbrirOBS
-  ${If} $Portatil == 1
+  ${If} ${FileExists} "$CarpetaOBS\bin\64bit\obs64.exe"
     SetOutPath "$CarpetaOBS\bin\64bit"
-    Exec '"$CarpetaOBS\bin\64bit\obs64.exe" --portable'
-  ${Else}
-    ReadRegStr $0 HKLM "SOFTWARE\OBS Studio" ""
-    ${If} $0 == ""
-      StrCpy $0 "$PROGRAMFILES64\obs-studio"
+    ${If} $Portatil == 1
+      Exec '"$CarpetaOBS\bin\64bit\obs64.exe" --portable'
+    ${Else}
+      Exec '"$CarpetaOBS\bin\64bit\obs64.exe"'
     ${EndIf}
-    IfFileExists "$0\bin\64bit\obs64.exe" 0 +3
-      SetOutPath "$0\bin\64bit"
-      Exec '"$0\bin\64bit\obs64.exe"'
   ${EndIf}
 FunctionEnd
 
-; ---------- limpieza de la copia antigua ----------
+; ---------- copia antigua (estructura obs-plugins\64bit) ----------
 ; $R0 = carpeta raíz de OBS con la estructura antigua (bin, data, obs-plugins)
 !macro CP_BorrarAntigua
   ${If} ${FileExists} "$R0\obs-plugins\64bit\${CP_ID}.dll"
@@ -218,34 +259,50 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-!macro CP_LimpiarAntiguas
-  ; Program Files (o donde esté OBS según el registro)
-  ReadRegStr $R0 HKLM "SOFTWARE\OBS Studio" ""
-  ${If} $R0 != ""
-    !insertmacro CP_BorrarAntigua
-  ${EndIf}
-  ${If} $R0 != "$PROGRAMFILES64\obs-studio"
-    StrCpy $R0 "$PROGRAMFILES64\obs-studio"
-    !insertmacro CP_BorrarAntigua
-  ${EndIf}
-  ; OBS portátil con estructura antigua
-  ${If} $Portatil == 1
-    StrCpy $R0 $CarpetaOBS
-    !insertmacro CP_BorrarAntigua
-  ${EndIf}
-  ; estructura intermedia (también antigua): plugins\<id>\bin\64bit
-  RMDir /r "$INSTDIR\bin"
+; copia el módulo y sus DLL en la carpeta antigua de un OBS portátil 30-32 ($R0 = raíz)
+!macro CP_CopiarAntigua
+  SetOutPath "$R0\obs-plugins\64bit"
+  File "${PKG}\obs-plugins\64bit\*.dll"
+  !ifmacrodef CP_ARCHIVOS_EXTRA
+    !insertmacro CP_ARCHIVOS_EXTRA
+  !endif
+  RMDir /r "$R0\data\obs-plugins\${CP_ID}"
+  SetOutPath "$R0\data\obs-plugins\${CP_ID}"
+  File /r "${PKG}\data\obs-plugins\${CP_ID}\*.*"
 !macroend
 
 ; ---------- instalación ----------
 Section "${CP_NOMBRE}" SecMain
   !insertmacro CP_EsperarOBS
+  Call CP_BuscarOBS
+  Call CP_VersionOBS
   ${If} $Portatil == 1
     StrCpy $INSTDIR "$CarpetaOBS\plugins\${CP_ID}"
+  ${Else}
+    StrCpy $INSTDIR "$APPDATA\obs-studio\plugins\${CP_ID}"
   ${EndIf}
-  !insertmacro CP_LimpiarAntiguas
 
-  ; módulo y sus DLL juntos en la carpeta del plugin (OBS la usa para buscar dependencias)
+  ; 1) quitar copias antiguas (si no, OBS 30-32 cargaría el plugin dos veces)
+  ${If} $Portatil == 1
+    ${If} $OBSMayor >= 33
+      StrCpy $R0 $CarpetaOBS
+      !insertmacro CP_BorrarAntigua
+    ${EndIf}
+  ${Else}
+    StrCpy $R0 $CarpetaOBS
+    !insertmacro CP_BorrarAntigua
+    ${If} $CarpetaOBS != "$PROGRAMFILES64\obs-studio"
+      StrCpy $R0 "$PROGRAMFILES64\obs-studio"
+      !insertmacro CP_BorrarAntigua
+    ${EndIf}
+  ${EndIf}
+  RMDir /r "$INSTDIR\bin"
+  ; entrada vieja de «Programas» (instaladores anteriores, vista de 32 bits)
+  SetRegView 32
+  DeleteRegKey HKLM "${CP_UNINST_KEY}"
+  SetRegView 64
+
+  ; 2) ruta nueva: módulo y sus DLL juntos (OBS 33+ busca ahí las dependencias)
   SetOutPath "$INSTDIR"
   File "${PKG}\obs-plugins\64bit\*.dll"
   !ifmacrodef CP_ARCHIVOS_EXTRA
@@ -257,6 +314,26 @@ Section "${CP_NOMBRE}" SecMain
   !endif
   SetOutPath "$INSTDIR\data"
   File /r "${PKG}\data\obs-plugins\${CP_ID}\*.*"
+
+  ; 3) OBS 30-32 (o versión desconocida): además donde lo busca esa versión
+  ${If} $OBSMayor < 33
+    ${If} $Portatil == 1
+      DetailPrint "OBS $OBSMayor portátil: copia también en obs-plugins\64bit"
+      StrCpy $R0 $CarpetaOBS
+      !insertmacro CP_CopiarAntigua
+      WriteINIStr "$INSTDIR\${CP_INI}" "legado" "raiz" "$CarpetaOBS"
+    ${Else}
+      DetailPrint "OBS $OBSMayor: copia también en bin\64bit (OBS 33+ usará la nueva)"
+      SetOutPath "$INSTDIR\bin\64bit"
+      File "${PKG}\obs-plugins\64bit\*.dll"
+      !ifmacrodef CP_ARCHIVOS_EXTRA
+        !insertmacro CP_ARCHIVOS_EXTRA
+      !endif
+    ${EndIf}
+  ${EndIf}
+  WriteINIStr "$INSTDIR\${CP_INI}" "instalacion" "version" "${VERSION}"
+  WriteINIStr "$INSTDIR\${CP_INI}" "instalacion" "obs_mayor" "$OBSMayor"
+  WriteINIStr "$INSTDIR\${CP_INI}" "instalacion" "portatil" "$Portatil"
 
   WriteUninstaller "$INSTDIR\${CP_DESINST}"
   ${If} $Portatil != 1
@@ -279,16 +356,19 @@ FunctionEnd
 
 Section "Uninstall"
   !insertmacro CP_UnEsperarOBS
-  ; seguridad: solo se borra si la carpeta es de verdad la del plugin
+  ; copia extra de un OBS portátil 30-32
+  ReadINIStr $R0 "$INSTDIR\${CP_INI}" "legado" "raiz"
+  ${If} $R0 != ""
+    !insertmacro CP_BorrarAntigua
+  ${EndIf}
+  ; seguridad: solo se borra la carpeta si es de verdad la del plugin
   ${If} ${FileExists} "$INSTDIR\${CP_ID}.dll"
     RMDir /r "$INSTDIR"
   ${Else}
     Delete "$INSTDIR\${CP_DESINST}"
   ${EndIf}
-  ; carpeta plugins de ProgramData: solo si queda vacía
-  ${If} ${FileExists} "$APPDATA\obs-studio\plugins\*.*"
-    RMDir "$APPDATA\obs-studio\plugins"
-  ${EndIf}
+  ; carpeta plugins de ProgramData: solo si queda vacía (RMDir sin /r no borra si hay algo)
+  RMDir "$APPDATA\obs-studio\plugins"
   DeleteRegKey HKLM "${CP_UNINST_KEY}"
   ; tus ajustes (en %APPDATA%\obs-studio\plugin_config\${CP_ID}) no se borran
 SectionEnd
