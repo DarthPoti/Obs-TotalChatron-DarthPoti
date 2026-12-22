@@ -2,10 +2,10 @@
  * Copyright (C) 2026 DarthPoti
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Twitch, Kick, YouTube y TikTok en un panel (ventana aparte y acoplable)
+ * Twitch, Kick, YouTube, TikTok y Starvios en un panel (ventana aparte y acoplable)
  * y en una fuente nativa para la escena, sin navegador por dentro.
  *
- * Pruebas: TOTALCHATRON_CANALES="twitch:canal,kick:canal,youtube:@x,tiktok:@y"
+ * Pruebas: TOTALCHATRON_CANALES="twitch:canal,kick:canal,youtube:@x,tiktok:@y,starvios:usuario:stv_clave"
  * sustituye los canales guardados (sin guardar), TOTALCHATRON_DEMO=mensajes
  * por segundo manda mensajes de prueba y TOTALCHATRON_ABRIR_PANEL abre el
  * panel al arrancar. */
@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include "chat.h"
 #include "chat-source.h"
+#include "extra-sources.h"
 #include "config.h"
 #include "hub.h"
 #include "voice.h"
@@ -57,7 +58,7 @@ static void *demo_thread(void *arg)
 	long n = 0;
 	while (!os_atomic_load_long(&demo_quit)) {
 		tc_msg_t m = {0};
-		m.platform = (tc_platform_t)(n % 4);
+		m.platform = (tc_platform_t)(n % TC_PLATFORM_COUNT);
 		m.kind = n % 11 == 5 ? TC_EV_NOTICE : n % 13 == 7 ? TC_EV_PAID : TC_EV_CHAT;
 		char id[32];
 		snprintf(id, sizeof(id), "demo%ld", n);
@@ -142,7 +143,14 @@ static void env_channels(void)
 		ch->platform = !strcmp(it, "twitch") ? TC_TWITCH
 			       : !strcmp(it, "kick")  ? TC_KICK
 			       : !strcmp(it, "youtube") ? TC_YOUTUBE
+			       : !strcmp(it, "starvios") ? TC_STARVIOS
 							: TC_TIKTOK;
+		/* starvios:usuario:stv_clave */
+		char *k = ch->platform == TC_STARVIOS ? strchr(colon + 1, ':') : NULL;
+		if (k) {
+			*k = 0;
+			snprintf(ch->key, sizeof(ch->key), "%s", k + 1);
+		}
 		snprintf(ch->channel, sizeof(ch->channel), "%s", colon + 1);
 		ch->enabled = true;
 	}
@@ -157,7 +165,7 @@ const char *obs_module_name(void)
 
 const char *obs_module_description(void)
 {
-	return "TotalChatron by DarthPoti: multichat nativo de Twitch, Kick, YouTube y TikTok (gama Tron)";
+	return "TotalChatron by DarthPoti: multichat nativo de Twitch, Kick, YouTube, TikTok y Starvios (gama Tron)";
 }
 
 static void open_panel(void *data)
@@ -240,6 +248,7 @@ bool obs_module_load(void)
 	tc_pin_module();
 	tc_qt_init();
 	tc_chat_source_register();
+	tc_extra_sources_register();
 	tc_config_load();
 	env_channels();
 	tc_hub_init();

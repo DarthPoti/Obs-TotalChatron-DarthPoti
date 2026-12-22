@@ -15,6 +15,7 @@ typedef enum {
 	TC_KICK,
 	TC_YOUTUBE,
 	TC_TIKTOK,
+	TC_STARVIOS,
 	TC_PLATFORM_COUNT
 } tc_platform_t;
 
@@ -86,8 +87,9 @@ typedef void (*tc_msg_cb)(void *data, const tc_msg_t *msg);
 typedef struct tc_conn tc_conn_t;
 
 /* Arranca un conector en su propio hilo. channel: nombre del canal
- * (Twitch/Kick: usuario; YouTube: @handle, URL o id de video; TikTok: @usuario). */
-tc_conn_t *tc_conn_start(tc_platform_t p, const char *channel, tc_msg_cb cb, void *data);
+ * (Twitch/Kick: usuario; YouTube: @handle, URL o id de video; TikTok: @usuario;
+ * Starvios: usuario). key: clave de la red si la necesita (Starvios: stv_...), o NULL. */
+tc_conn_t *tc_conn_start(tc_platform_t p, const char *channel, const char *key, tc_msg_cb cb, void *data);
 /* Para el conector. No espera al hilo (se libera solo al terminar). */
 void tc_conn_stop(tc_conn_t *c);
 

@@ -21,6 +21,8 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QImage>
+#include <QImageReader>
+#include <QElapsedTimer>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -34,6 +36,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QScreen>
 #include <QWindow>
 #include <QMenu>
@@ -41,6 +44,9 @@
 #include <QKeySequence>
 #include <QWheelEvent>
 #include <QSlider>
+#include <QSizeGrip>
+#include <QEnterEvent>
+#include <QMouseEvent>
 #include <QSpinBox>
 #include <QStyledItemDelegate>
 #include <QTabWidget>
@@ -81,9 +87,9 @@ void copy_to(char *dst, size_t n, const QString &s)
 
 /* ------------------------------------------------------------ estilo comun */
 
-const char *kNetColor[4] = {"#8b6fd6", "#53b25d", "#d65252", "#4fc1bb"};
-const char *kNetChip[4] = {"TW", "KK", "YT", "TT"};
-const char *kNetName[4] = {"Twitch", "Kick", "YouTube", "TikTok"};
+const char *kNetColor[TC_PLATFORM_COUNT] = {"#8b6fd6", "#53b25d", "#d65252", "#4fc1bb", "#e07bc8"};
+const char *kNetChip[TC_PLATFORM_COUNT] = {"TW", "KK", "YT", "TT", "SV"};
+const char *kNetName[TC_PLATFORM_COUNT] = {"Twitch", "Kick", "YouTube", "TikTok", "Starvios"};
 
 const char *kSheet =
 	"QWidget{background:#11161d;color:#e6ebf0;font-size:13px;}"
@@ -140,22 +146,36 @@ QString status_color(int st, bool enabled)
 
 /* Listas que pintan mensajes: cada una guarda su propio maquetado (ancho y
  * tamano de letra distintos) */
-enum { SLOT_CHAT, SLOT_EVENTS, SLOT_DOCK, SLOT_LIVE, SLOT_PROMPT, NUM_SLOTS };
+enum { SLOT_CHAT, SLOT_EVENTS, SLOT_DOCK, SLOT_LIVE, SLOT_PROMPT, SLOT_FLOAT, NUM_SLOTS };
 
 struct Msg {
 	tc_ui_msg m;
 	std::shared_ptr<QTextDocument> doc[NUM_SLOTS]; /* maquetado para doc_w y doc_px */
-	int doc_w[NUM_SLOTS] = {-1, -1, -1, -1, -1};
-	int doc_px[NUM_SLOTS] = {0, 0, 0, 0, 0};
+	int doc_w[NUM_SLOTS] = {-1, -1, -1, -1, -1, -1};
+	int doc_px[NUM_SLOTS] = {0, 0, 0, 0, 0, 0};
+	/* tarjeta con el diseno de la escena (boton «Diseno de escena») */
+	QImage card[NUM_SLOTS];
+	/* emotes animados de la tarjeta: se pintan encima, fotograma a fotograma */
+	std::vector<std::pair<QRectF, std::string>> card_anim[NUM_SLOTS];
+	int card_key[NUM_SLOTS] = {0, 0, 0, 0, 0, 0}; /* ancho + letra + estilo con que se dibujo */
 	void dirty()
 	{
-		for (int i = 0; i < NUM_SLOTS; i++)
+		for (int i = 0; i < NUM_SLOTS; i++) {
 			doc_w[i] = -1;
+			card_key[i] = 0;
+		}
 	}
 };
 
 /* Tamano de letra de las listas (Ajustes del panel; A- / A+ o Ctrl + rueda) */
 int g_panel_px = 14, g_live_px = 24;
+/* Chat flotante: letra y opacidad del fondo de los mensajes (0-100) */
+int g_float_px = 16, g_float_alpha = 55;
+/* «Diseno de escena»: el chat de la ventana (Chat, En directo y pantalla
+ * completa) se dibuja con el estilo y el fondo elegidos para la escena */
+bool g_scene_look = false;
+QByteArray g_scene_style = "tactico", g_scene_bg = "placa";
+int g_look_gen = 1; /* sube cada vez que cambia el diseno */
 
 /* Un solo almacen para la ventana y el panel acoplable. Pide al nucleo los
  * mensajes nuevos cada 150 ms. Nunca se destruye (vive lo que OBS). */
@@ -192,11 +212,41 @@ public:
 	{
 		stopped = true;
 		timer.stop();
+		anim_timer.stop();
 	}
 	std::deque<std::shared_ptr<Msg>> msgs;
 	uint64_t last_seq = 0;
 	std::vector<tc_ui_status> status;
 	std::map<std::string, QImage> emotes; /* url -> imagen (vacia = cargando o fallo) */
+	/* GIF animados (7TV, BTTV, FFZ, Twitch...): todos los fotogramas */
+	struct Anim {
+		std::vector<QPixmap> frames;
+		std::vector<int> ends; /* ms en que acaba cada fotograma */
+		int total = 0;
+	};
+	std::map<std::string, Anim> anims;
+	QElapsedTimer clock;
+	Listeners<> on_anim; /* toca pasar de fotograma (20 por segundo) */
+	/* fotograma de ahora de un emote animado (nullptr si no es animado) */
+	const QPixmap *frame(const std::string &url) const
+	{
+		auto it = anims.find(url);
+		if (it == anims.end() || it->second.frames.empty() || it->second.total <= 0)
+			return nullptr;
+		const Anim &a = it->second;
+		const int t = int(clock.elapsed() % a.total);
+		size_t i = std::upper_bound(a.ends.begin(), a.ends.end(), t) - a.ends.begin();
+		return &a.frames[std::min(i, a.frames.size() - 1)];
+	}
+	bool animated(const tc_ui_msg &m) const
+	{
+		if (anims.empty())
+			return false;
+		for (int i = 0; i < m.num_emotes; i++)
+			if (anims.count(m.emotes[i].url))
+				return true;
+		return false;
+	}
 	std::set<std::string> loading;
 	/* actividad: marcas de tiempo por red y quien escribe mas */
 	std::deque<std::pair<int64_t, int>> recent;
@@ -205,6 +255,7 @@ public:
 	Listeners<> on_status;
 	Listeners<> on_emote;
 	Listeners<> on_font;
+	Listeners<> on_look; /* cambio de «Diseno de escena» o de estilo */
 
 	void emote_wanted(const std::string &url)
 	{
@@ -215,13 +266,45 @@ public:
 		QThreadPool::globalInstance()->start([this, u]() {
 			char path[1024] = {0};
 			QImage img;
-			if (A->emote_path(u.c_str(), path, sizeof(path)))
-				img.load(QString::fromUtf8(path));
+			std::vector<QImage> frames;
+			std::vector<int> delays;
+			if (A->emote_path(u.c_str(), path, sizeof(path))) {
+				QImageReader rd(QString::fromUtf8(path));
+				rd.setDecideFormatFromContent(true);
+				if (rd.supportsAnimation()) {
+					/* GIF animado: todos los fotogramas (maximo 200) */
+					while (frames.size() < 200) {
+						QImage f = rd.read();
+						if (f.isNull())
+							break;
+						int d = rd.nextImageDelay();
+						frames.push_back(f.convertToFormat(QImage::Format_ARGB32_Premultiplied));
+						delays.push_back(d >= 20 ? d : 100);
+						if (!rd.canRead())
+							break;
+					}
+					if (!frames.empty())
+						img = frames[0];
+				}
+				if (img.isNull())
+					img.load(QString::fromUtf8(path));
+			}
 			QMetaObject::invokeMethod(
 				this,
-				[this, u, img]() {
+				[this, u, img, frames, delays]() {
 					loading.erase(u);
 					emotes[u] = img;
+					if (frames.size() > 1) {
+						Anim a;
+						for (size_t i = 0; i < frames.size(); i++) {
+							a.frames.push_back(QPixmap::fromImage(frames[i]));
+							a.total += delays[i];
+							a.ends.push_back(a.total);
+						}
+						anims[u] = std::move(a);
+						if (!anim_timer.isActive())
+							anim_timer.start(50);
+					}
 					on_emote();
 				},
 				Qt::QueuedConnection);
@@ -229,7 +312,7 @@ public:
 	}
 
 private:
-	QTimer timer;
+	QTimer timer, anim_timer;
 	int status_tick = 0;
 	Store()
 	{
@@ -237,6 +320,16 @@ private:
 		A->get_config(&c);
 		g_panel_px = c.panel_px;
 		g_live_px = c.live_px;
+		g_float_px = c.float_px;
+		g_float_alpha = c.float_alpha;
+		g_scene_look = c.panel_scene;
+		g_scene_style = QByteArray(c.style);
+		g_scene_bg = QByteArray(c.background);
+		clock.start();
+		connect(&anim_timer, &QTimer::timeout, this, [this]() {
+			if (!stopped)
+				on_anim();
+		});
 		connect(&timer, &QTimer::timeout, this, [this]() { poll(); });
 		timer.start(150);
 		poll();
@@ -286,7 +379,7 @@ private:
 class ChatModel : public QAbstractListModel {
 public:
 	int filter = -1;         /* -1 todas, 0-3 una red */
-	int mask = 0xF;          /* redes que se ven (bit = plataforma) */
+	int mask = (1 << TC_PLATFORM_COUNT) - 1; /* redes que se ven (bit = plataforma) */
 	bool only_events = false;
 	QString search;
 	std::vector<std::shared_ptr<Msg>> rows;
@@ -460,11 +553,100 @@ public:
 		return d.get();
 	}
 	int text_w(const QStyleOptionViewItem &opt) const { return std::max(80, opt.rect.width() - 24); }
+	bool scene() const
+	{
+		return g_scene_look && (slot == SLOT_CHAT || slot == SLOT_LIVE || slot == SLOT_PROMPT || slot == SLOT_FLOAT ||
+					slot == SLOT_DOCK);
+	}
+	int card_gap() const { return std::max(4, px * 6 / 17); }
+	/* Tarjeta del mensaje dibujada igual que en la fuente de la escena */
+	const QImage &card_for(Msg *m, int w) const
+	{
+		const int key = (w * 131 + px) * 977 + g_look_gen;
+		if (m->card_key[slot] == key)
+			return m->card[slot];
+		const tc_ui_msg &u = m->m;
+		tc_raster_style rs = {};
+		rs.id = g_scene_style.constData();
+		rs.background = g_scene_bg.constData();
+		rs.width = w;
+		rs.font_px = px;
+		rs.pad_x = std::max(4, 11 * px / 17);
+		rs.pad_y = std::max(3, 7 * px / 17);
+		rs.radius = 6;
+		rs.bg = 0xE011161D;
+		rs.text = 0xFFE6EBF0;
+		rs.font_body = "Inter";
+		rs.font_label = "Oswald";
+		QByteArray lab;
+		uint32_t lab_col = 0xFF3E8FD6;
+		if (u.flags & TC_F_HIGHLIGHT) {
+			lab = T("Etiqueta.Destacado").toUtf8();
+			lab_col = 0xFFE9B949;
+		} else if (u.kind == TC_EV_PAID) {
+			lab = T(u.platform == TC_TIKTOK ? "Etiqueta.Regalo" : "Etiqueta.Apoyo").toUtf8();
+			lab_col = 0xFFE9B949;
+		} else if (u.kind == TC_EV_NOTICE) {
+			lab = T("Etiqueta.Aviso").toUtf8();
+		}
+		QByteArray hhmm = QDateTime::fromMSecsSinceEpoch(u.time_ms).toString("HH:mm").toUtf8();
+		tc_raster_emote_in em[TC_UI_MAX_EMOTES];
+		const int ne = std::min(u.num_emotes, (int)TC_UI_MAX_EMOTES);
+		for (int i = 0; i < ne; i++) {
+			em[i].start = (size_t)u.emotes[i].start;
+			em[i].len = (size_t)u.emotes[i].len;
+		}
+		tc_raster_in in = {};
+		in.platform = u.platform;
+		in.kind = u.kind;
+		in.flags = u.flags;
+		in.user = u.user;
+		in.color = u.color[0] ? u.color : nullptr;
+		in.text = u.text;
+		in.amount = u.amount[0] ? u.amount : nullptr;
+		in.time = hhmm.constData();
+		in.label = lab.isEmpty() ? nullptr : lab.constData();
+		in.label_color = lab_col;
+		in.emotes = ne ? em : nullptr;
+		in.num_emotes = ne;
+		in.style = &rs;
+		tc_raster_out out = {};
+		QImage img;
+		if (tc_raster_card(TC_RASTER_ABI, &in, &out) && out.rgba && out.width > 0 && out.height > 0) {
+			img = QImage(out.rgba, out.width, out.height, out.stride, QImage::Format_RGBA8888_Premultiplied).copy();
+			/* emotes encima, en el hueco que deja la tarjeta */
+			auto *st = Store::get();
+			QPainter p(&img);
+			p.setRenderHint(QPainter::SmoothPixmapTransform);
+			m->card_anim[slot].clear();
+			for (int i = 0; i < ne && i < out.num_emotes; i++) {
+				const QRectF er(out.emotes[i].x, out.emotes[i].y, out.emotes[i].w, out.emotes[i].h);
+				if (st->anims.count(u.emotes[i].url)) {
+					m->card_anim[slot].push_back({er, u.emotes[i].url});
+					continue;
+				}
+				auto it = st->emotes.find(u.emotes[i].url);
+				if (it != st->emotes.end() && !it->second.isNull())
+					p.drawImage(er, it->second);
+				else
+					st->emote_wanted(u.emotes[i].url);
+			}
+		}
+		tc_raster_free(&out);
+		m->card[slot] = img;
+		m->card_key[slot] = key;
+		return m->card[slot];
+	}
 	QSize sizeHint(const QStyleOptionViewItem &opt, const QModelIndex &idx) const override
 	{
 		Msg *m = model->at(idx);
 		if (!m)
 			return QSize(0, 0);
+		if (scene()) {
+			const QImage &c = card_for(m, text_w(opt));
+			if (!c.isNull())
+				return QSize(opt.rect.width(), c.height() + card_gap());
+		}
 		QTextDocument *d = doc_for(m, text_w(opt));
 		const int pad = compact ? 8 : std::max(12, px * 12 / 14);
 		return QSize(opt.rect.width(), int(d->size().height()) + pad);
@@ -477,15 +659,48 @@ public:
 		p->save();
 		QRect r = opt.rect;
 		bool sel = opt.state & QStyle::State_Selected;
+		if (scene()) {
+			const QImage &c = card_for(m, text_w(opt));
+			if (!c.isNull()) {
+				if (slot != SLOT_FLOAT) /* flotante: solo las tarjetas, sobre el juego */
+					p->fillRect(r, QColor("#11161d"));
+				if (sel)
+					p->fillRect(r, QColor(31, 58, 102, 150));
+				if (m->m.hidden || m->m.filtered)
+					p->setOpacity(0.38);
+				const QPoint at(r.left() + 12, r.top() + card_gap() / 2);
+				p->drawImage(at, c);
+				if (!m->card_anim[slot].empty()) {
+					p->setRenderHint(QPainter::SmoothPixmapTransform);
+					auto *st = Store::get();
+					for (auto &a : m->card_anim[slot])
+						if (const QPixmap *f = st->frame(a.second))
+							p->drawPixmap(a.first.translated(at), *f, QRectF(f->rect()));
+				}
+				p->restore();
+				return;
+			}
+		}
 		bool event = m->m.kind != TC_EV_CHAT || (m->m.flags & TC_F_HIGHLIGHT);
 		QColor bg = sel ? QColor("#1f3a66") : event ? QColor("#18202b") : QColor("#11161d");
+		if (slot == SLOT_FLOAT)
+			bg.setAlpha(std::clamp(g_float_alpha * 255 / 100, 0, 255));
 		p->fillRect(r, bg);
 		if (event)
 			p->fillRect(QRect(r.left(), r.top(), 3, r.height()),
 				    QColor(m->m.kind == TC_EV_PAID || (m->m.flags & TC_F_HIGHLIGHT) ? "#e9b949" : "#3e8fd6"));
-		p->setPen(QColor("#1d2530"));
+		p->setPen(slot == SLOT_FLOAT ? QColor(255, 255, 255, 18) : QColor("#1d2530"));
 		p->drawLine(r.bottomLeft(), r.bottomRight());
 		QTextDocument *d = doc_for(m, text_w(opt));
+		/* emotes animados: el documento pide la imagen al pintar; se le da
+		 * el fotograma de ahora (mismo tamano, no hay que maquetar otra vez) */
+		if (Store::get()->animated(m->m)) {
+			auto *st = Store::get();
+			for (int i = 0; i < m->m.num_emotes; i++)
+				if (const QPixmap *f = st->frame(m->m.emotes[i].url))
+					d->addResource(QTextDocument::ImageResource,
+						       QUrl("em:" + QString::fromStdString(m->m.emotes[i].url)), *f);
+		}
 		p->translate(r.left() + 12, r.top() + (compact ? 4 : std::max(6, px * 6 / 14)));
 		if (m->m.hidden || m->m.filtered)
 			p->setOpacity(0.38);
@@ -506,6 +721,12 @@ public:
 		delegate = new ChatDelegate(&model, compact, sl, this);
 		delegate->px = font_px();
 		Store::get()->on_font.add(this, [this]() { set_px(font_px()); });
+		Store::get()->on_look.add(this, [this]() {
+			model.relayout();
+			doItemsLayout();
+			if (follow)
+				scrollToBottom();
+		});
 		setModel(&model);
 		setItemDelegate(delegate);
 		setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
@@ -534,11 +755,15 @@ public:
 			model.relayout();
 			doItemsLayout();
 		});
+		st->on_anim.add(this, [this]() { repaint_animated(); });
 		QTimer::singleShot(0, this, [this]() { scrollToBottom(); });
 	}
 	int font_px() const
 	{
-		return slot == SLOT_LIVE || slot == SLOT_PROMPT ? g_live_px : slot == SLOT_DOCK ? std::max(10, g_panel_px - 1) : g_panel_px;
+		return slot == SLOT_FLOAT	    ? g_float_px
+		       : slot == SLOT_LIVE || slot == SLOT_PROMPT ? g_live_px
+		       : slot == SLOT_DOCK			  ? std::max(10, g_panel_px - 1)
+								  : g_panel_px;
 	}
 	void set_px(int px)
 	{
@@ -564,6 +789,28 @@ public:
 
 	/* Ctrl + rueda: letra mas grande o mas pequena */
 	std::function<void(int delta)> on_zoom;
+
+	/* solo las filas a la vista con emotes animados */
+	void repaint_animated()
+	{
+		if (!isVisible() || model.rows.empty())
+			return;
+		auto *st = Store::get();
+		const QRect vr = viewport()->rect();
+		QModelIndex i = indexAt(vr.topLeft());
+		if (!i.isValid())
+			i = model.index(0);
+		QRegion dirty;
+		for (int row = i.row(); row < (int)model.rows.size(); row++) {
+			const QRect rr = visualRect(model.index(row));
+			if (rr.top() > vr.bottom())
+				break;
+			if (st->animated(model.rows[row]->m))
+				dirty += rr;
+		}
+		if (!dirty.isEmpty())
+			viewport()->update(dirty);
+	}
 
 protected:
 	void wheelEvent(QWheelEvent *e) override
@@ -625,6 +872,51 @@ QWidget *font_buttons(bool live)
 	return w;
 }
 
+/* Lee del nucleo el estilo de la escena y el boton «Diseno de escena»; si algo
+ * cambia, las listas se vuelven a dibujar */
+void sync_look()
+{
+	tc_config c;
+	A->get_config(&c);
+	QByteArray st(c.style), bg(c.background);
+	if (c.panel_scene == g_scene_look && st == g_scene_style && bg == g_scene_bg)
+		return;
+	g_scene_look = c.panel_scene;
+	g_scene_style = st;
+	g_scene_bg = bg;
+	g_look_gen++;
+	Store::get()->on_look();
+}
+
+/* Boton «Diseno de escena» (Chat, En directo y pantalla completa: todos a la vez) */
+QPushButton *scene_button()
+{
+	auto *b = new QPushButton(T("Panel.DisenoEscena"));
+	b->setObjectName("chip");
+	b->setCheckable(true);
+	b->setChecked(g_scene_look);
+	b->setCursor(Qt::PointingHandCursor);
+	b->setToolTip(T("Panel.DisenoEscenaAyuda"));
+	b->setStyleSheet("QPushButton:checked{background:#3e8fd6;color:#fff;border-color:#3e8fd6;}");
+	QObject::connect(b, &QPushButton::toggled, b, [](bool on) {
+		tc_config c;
+		A->get_config(&c);
+		if (c.panel_scene == on)
+			return;
+		c.panel_scene = on;
+		A->set_config(&c);
+		sync_look();
+	});
+	QPointer<QPushButton> pb(b);
+	Store::get()->on_look.add(b, [pb]() {
+		if (pb && pb->isChecked() != g_scene_look) {
+			QSignalBlocker blk(pb);
+			pb->setChecked(g_scene_look);
+		}
+	});
+	return b;
+}
+
 /* ------------------------------------------------------------ piezas comunes */
 
 QLabel *section(const QString &t)
@@ -641,10 +933,10 @@ QFrame *card()
 	return f;
 }
 
-/* Botones de filtro por red con contador: Todas TW KK YT TT Eventos */
+/* Botones de filtro por red con contador: Todas TW KK YT TT SV Eventos */
 class FilterBar : public QWidget {
 public:
-	QPushButton *btn[6];
+	QPushButton *btn[TC_PLATFORM_COUNT + 2];
 	std::function<void(int filter, bool events)> changed;
 	bool counters;
 	FilterBar(bool with_counters, QWidget *parent = nullptr) : QWidget(parent), counters(with_counters)
@@ -653,14 +945,14 @@ public:
 		h->setContentsMargins(0, 0, 0, 0);
 		h->setSpacing(6);
 		auto *g = new QButtonGroup(this);
-		for (int i = 0; i < 6; i++) {
+		for (int i = 0; i < TC_PLATFORM_COUNT + 2; i++) {
 			btn[i] = new QPushButton();
 			btn[i]->setObjectName("chip");
 			btn[i]->setCheckable(true);
 			btn[i]->setCursor(Qt::PointingHandCursor);
 			g->addButton(btn[i], i);
 			h->addWidget(btn[i]);
-			if (i >= 1 && i <= 4)
+			if (i >= 1 && i <= TC_PLATFORM_COUNT)
 				btn[i]->setStyleSheet(QString("QPushButton{color:%1;}QPushButton:checked{background:%1;color:#fff;"
 							      "border-color:%1;}")
 							      .arg(kNetColor[i - 1]));
@@ -669,19 +961,19 @@ public:
 		btn[0]->setChecked(true);
 		connect(g, &QButtonGroup::idClicked, this, [this](int id) {
 			if (changed)
-				changed(id >= 1 && id <= 4 ? id - 1 : -1, id == 5);
+				changed(id >= 1 && id <= TC_PLATFORM_COUNT ? id - 1 : -1, id == TC_PLATFORM_COUNT + 1);
 		});
 		update_counts();
 	}
 	void update_counts()
 	{
-		int c[4] = {0, 0, 0, 0};
+		int c[TC_PLATFORM_COUNT] = {0};
 		if (counters)
 			A->counts(c);
 		btn[0]->setText(T("Panel.Todas"));
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 			btn[i + 1]->setText(counters ? QString("%1 %2").arg(kNetChip[i]).arg(c[i]) : kNetChip[i]);
-		btn[5]->setText(T("Panel.SoloEventos"));
+		btn[TC_PLATFORM_COUNT + 1]->setText(T("Panel.SoloEventos"));
 	}
 };
 
@@ -692,7 +984,7 @@ public:
 class PrompterWindow : public QWidget {
 public:
 	ChatList *list;
-	QPushButton *net[4];
+	QPushButton *net[TC_PLATFORM_COUNT];
 	QLabel *total;
 	/* ventana suelta (sin padre): no se minimiza ni se cierra con el panel */
 	PrompterWindow() : QWidget(nullptr, Qt::Window)
@@ -711,7 +1003,7 @@ public:
 		total->setToolTip(T("Panel.EspectadoresAyuda"));
 		total->setStyleSheet("color:#e6ebf0;font-weight:700;padding:0 8px 0 2px;");
 		top->addWidget(total);
-		for (int i = 0; i < 4; i++) {
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++) {
 			net[i] = new QPushButton(kNetChip[i]);
 			net[i]->setObjectName("chip");
 			net[i]->setCheckable(true);
@@ -725,6 +1017,7 @@ public:
 			connect(net[i], &QPushButton::toggled, this, [this]() { nets_changed(); });
 		}
 		top->addStretch(1);
+		top->addWidget(scene_button());
 		top->addWidget(font_buttons(true));
 		auto *close_btn = new QPushButton("✕");
 		close_btn->setObjectName("chip");
@@ -748,9 +1041,11 @@ public:
 	/* espectadores: total delante y los de cada red en su boton */
 	void refresh_viewers()
 	{
-		long long per[4] = {-1, -1, -1, -1}, sum = -1;
+		long long per[TC_PLATFORM_COUNT], sum = -1;
+		for (auto &x : per)
+			x = -1;
 		for (auto &s : Store::get()->status) {
-			if (s.platform < 0 || s.platform > 3 || s.viewers < 0)
+			if (s.platform < 0 || s.platform >= TC_PLATFORM_COUNT || s.viewers < 0)
 				continue;
 			per[s.platform] = (per[s.platform] < 0 ? 0 : per[s.platform]) + s.viewers;
 			sum = (sum < 0 ? 0 : sum) + s.viewers;
@@ -768,7 +1063,7 @@ public:
 			return r;
 		};
 		total->setText(T("Panel.Espectadores") + " " + fmt(sum));
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 			net[i]->setText(QString("%1  %2").arg(kNetChip[i], fmt(per[i])));
 	}
 	/* abre a pantalla completa en esa pantalla */
@@ -793,7 +1088,7 @@ private:
 	void nets_changed()
 	{
 		int mask = 0;
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 			if (net[i]->isChecked())
 				mask |= 1 << i;
 		list->model.mask = mask;
@@ -804,6 +1099,289 @@ private:
 		A->set_config(&c);
 	}
 };
+
+/* ------------------------------------------------------------ chat flotante */
+
+/* Ventana pequena, sin marco y siempre encima: el chat sobre el juego o el
+ * escritorio. Solo se ven los mensajes (fondo con la opacidad elegida, o las
+ * tarjetas de la escena con «Diseno de escena»). Al pasar el raton aparece una
+ * barra para moverla, cambiar letra y opacidad, fijarla (los clics la
+ * atraviesan) y cerrarla. Esquina de abajo a la derecha: tamano. */
+class FloatWindow : public QWidget {
+public:
+	ChatList *list;
+	QWidget *bar;
+	QSlider *alpha;
+	QSizeGrip *grip;
+	bool locked = false;
+
+	FloatWindow() : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
+	{
+		setAttribute(Qt::WA_DeleteOnClose, false);
+		setAttribute(Qt::WA_TranslucentBackground);
+		setWindowTitle("TotalChatron · " + T("Flotante.Titulo"));
+		setObjectName("tcfloat");
+		setStyleSheet("QWidget#tcfloat{background:transparent;}");
+		setMinimumSize(220, 160);
+		resize(380, 560);
+		auto *v = new QVBoxLayout(this);
+		v->setContentsMargins(0, 0, 0, 0);
+		v->setSpacing(0);
+		list = new ChatList(SLOT_FLOAT, false, this);
+		list->setStyleSheet("QListView{background:transparent;border:none;}");
+		list->viewport()->setAutoFillBackground(false);
+		list->setAttribute(Qt::WA_TranslucentBackground);
+		list->viewport()->setAttribute(Qt::WA_TranslucentBackground);
+		list->setSelectionMode(QAbstractItemView::NoSelection);
+		list->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+		list->setFocusPolicy(Qt::NoFocus);
+		list->on_zoom = [](int d) { change_float_font(d); };
+		v->addWidget(list, 1);
+
+		/* barra que aparece al pasar el raton (encima del chat) */
+		bar = new QWidget(this);
+		bar->setObjectName("tcfloatbar");
+		bar->setStyleSheet(QString(kSheet) + "QWidget#tcfloatbar{background:rgba(17,22,29,235);border-radius:8px;}"
+						     "QLabel{background:transparent;}");
+		bar->setCursor(Qt::SizeAllCursor);
+		auto *h = new QHBoxLayout(bar);
+		h->setContentsMargins(8, 5, 6, 5);
+		h->setSpacing(5);
+		auto *logo = new QLabel("<span style=\"color:#e6ebf0;font-weight:800;letter-spacing:1px;\">TC</span>");
+		logo->setToolTip(T("Flotante.Mover"));
+		h->addWidget(logo);
+		h->addStretch(1);
+		alpha = new QSlider(Qt::Horizontal);
+		alpha->setRange(0, 100);
+		alpha->setValue(g_float_alpha);
+		alpha->setFixedWidth(70);
+		alpha->setToolTip(T("Flotante.Opacidad"));
+		alpha->setCursor(Qt::ArrowCursor);
+		h->addWidget(alpha);
+		auto *scene = scene_button();
+		scene->setText(T("Flotante.Escena"));
+		h->addWidget(scene);
+		auto *minus = new QPushButton("A−");
+		auto *plus = new QPushButton("A+");
+		auto *lock = new QPushButton(T("Flotante.Fijar"));
+		lock->setToolTip(T("Flotante.FijarAyuda"));
+		auto *close_btn = new QPushButton("✕");
+		close_btn->setToolTip(T("Flotante.Cerrar"));
+		for (auto *b : {minus, plus, lock, close_btn}) {
+			b->setObjectName("chip");
+			b->setCursor(Qt::PointingHandCursor);
+			h->addWidget(b);
+		}
+		minus->setFixedWidth(34);
+		plus->setFixedWidth(34);
+		close_btn->setFixedWidth(28);
+		bar->hide();
+
+		grip = new QSizeGrip(this);
+		grip->setStyleSheet("background:transparent;");
+		grip->setFixedSize(16, 16);
+		grip->hide();
+
+		connect(minus, &QPushButton::clicked, this, []() { change_float_font(-1); });
+		connect(plus, &QPushButton::clicked, this, []() { change_float_font(+1); });
+		connect(lock, &QPushButton::clicked, this, [this]() { set_locked(true); });
+		connect(close_btn, &QPushButton::clicked, this, [this]() { close_by_user(); });
+		connect(alpha, &QSlider::valueChanged, this, [this](int a) {
+			g_float_alpha = a;
+			list->viewport()->update();
+		});
+		connect(alpha, &QSlider::sliderReleased, this, [this]() { save(false); });
+
+		tc_config c;
+		A->get_config(&c);
+		if (c.float_geom[0])
+			restoreGeometry(QByteArray::fromBase64(QByteArray(c.float_geom)));
+	}
+
+	void open()
+	{
+		set_locked(false);
+		show();
+		raise();
+		list->scrollToBottom();
+		list->follow = true;
+		save(true);
+	}
+
+	/* fijada: los clics pasan al juego o al escritorio (se quita desde el panel) */
+	void set_locked(bool on)
+	{
+		if (on == locked)
+			return;
+		locked = on;
+		const bool vis = isVisible();
+		setWindowFlag(Qt::WindowTransparentForInput, on);
+		bar->hide();
+		grip->hide();
+		if (vis)
+			show();
+		if (on_lock)
+			on_lock();
+	}
+	std::function<void()> on_lock;
+
+	/* guarda si sigue abierta, la posicion y la opacidad */
+	void save(bool open_now)
+	{
+		tc_config c;
+		A->get_config(&c);
+		c.float_open = open_now;
+		c.float_alpha = g_float_alpha;
+		QByteArray g = saveGeometry().toBase64();
+		if ((size_t)g.size() < sizeof(c.float_geom))
+			memcpy(c.float_geom, g.constData(), (size_t)g.size() + 1);
+		A->set_config(&c);
+	}
+
+	void close_by_user()
+	{
+		save(false);
+		hide();
+		if (on_lock)
+			on_lock();
+	}
+
+	static void change_float_font(int delta)
+	{
+		int nx = std::clamp(g_float_px + delta * 2, 10, 72);
+		if (nx == g_float_px)
+			return;
+		g_float_px = nx;
+		tc_config c;
+		A->get_config(&c);
+		c.float_px = g_float_px;
+		A->set_config(&c);
+		Store::get()->on_font();
+	}
+
+protected:
+	void enterEvent(QEnterEvent *) override
+	{
+		if (locked)
+			return;
+		place_bar();
+		bar->show();
+		bar->raise();
+		grip->show();
+		grip->raise();
+	}
+	void leaveEvent(QEvent *) override
+	{
+		if (rect().contains(mapFromGlobal(QCursor::pos())))
+			return; /* el raton esta sobre un boton de la barra */
+		bar->hide();
+		grip->hide();
+	}
+	void resizeEvent(QResizeEvent *e) override
+	{
+		QWidget::resizeEvent(e);
+		place_bar();
+	}
+	void paintEvent(QPaintEvent *) override
+	{
+		/* marco suave solo con el raton encima (para ver donde esta) */
+		if (bar->isVisible()) {
+			QPainter p(this);
+			p.setRenderHint(QPainter::Antialiasing);
+			p.setPen(QPen(QColor(62, 143, 214, 160), 1.5));
+			p.setBrush(QColor(17, 22, 29, 40));
+			p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 8, 8);
+		}
+	}
+	bool eventFilter(QObject *o, QEvent *e) override
+	{
+		/* arrastrar desde la barra mueve la ventana */
+		if (o == bar && e->type() == QEvent::MouseButtonPress) {
+			auto *me = static_cast<QMouseEvent *>(e);
+			if (me->button() == Qt::LeftButton && windowHandle()) {
+				windowHandle()->startSystemMove();
+				return true;
+			}
+		}
+		if (o == bar && e->type() == QEvent::MouseButtonRelease)
+			QTimer::singleShot(200, this, [this]() { save(isVisible()); });
+		return QWidget::eventFilter(o, e);
+	}
+	void showEvent(QShowEvent *e) override
+	{
+		QWidget::showEvent(e);
+		bar->installEventFilter(this);
+	}
+	void hideEvent(QHideEvent *e) override
+	{
+		QWidget::hideEvent(e);
+		bar->hide();
+		grip->hide();
+	}
+
+private:
+	void place_bar()
+	{
+		bar->adjustSize();
+		bar->setGeometry(4, 4, width() - 8, bar->sizeHint().height());
+		grip->move(width() - grip->width(), height() - grip->height());
+		update();
+	}
+};
+
+QPointer<FloatWindow> g_float; /* uno solo para la ventana y el panel acoplable */
+Listeners<> g_float_changed;  /* se abrio, se cerro o se fijo */
+
+FloatWindow *float_window()
+{
+	if (!g_float) {
+		g_float = new FloatWindow();
+		g_float->on_lock = []() { g_float_changed(); };
+	}
+	return g_float;
+}
+
+bool float_visible()
+{
+	return g_float && g_float->isVisible();
+}
+
+/* Boton «Chat flotante»: abre o cierra; si esta fijado, lo suelta */
+QPushButton *float_button(bool small = false)
+{
+	auto *b = new QPushButton(small ? QString("❐") : T("Flotante.Boton"));
+	b->setObjectName("chip");
+	b->setCheckable(true);
+	b->setCursor(Qt::PointingHandCursor);
+	if (small)
+		b->setFixedWidth(36);
+	b->setStyleSheet("QPushButton:checked{background:#3e8fd6;color:#fff;border-color:#3e8fd6;}");
+	QPointer<QPushButton> pb(b);
+	auto sync = [pb, small]() {
+		if (!pb)
+			return;
+		QSignalBlocker blk(pb);
+		const bool vis = float_visible();
+		const bool lk = vis && g_float->locked;
+		pb->setChecked(vis);
+		if (!small)
+			pb->setText(lk ? T("Flotante.Soltar") : T("Flotante.Boton"));
+		pb->setToolTip(lk ? T("Flotante.SoltarAyuda") : T("Flotante.BotonAyuda"));
+	};
+	QObject::connect(b, &QPushButton::clicked, b, [sync]() {
+		if (float_visible() && g_float->locked)
+			g_float->set_locked(false);
+		else if (float_visible())
+			g_float->close_by_user();
+		else
+			float_window()->open();
+		g_float_changed();
+		sync();
+	});
+	g_float_changed.add(b, sync);
+	sync();
+	return b;
+}
 
 /* ------------------------------------------------------------ ventana */
 
@@ -856,6 +1434,7 @@ public:
 		tabs->addTab(build_voice(), T("Pestana.Voz"));
 		tabs->addTab(build_filters(), T("Pestana.Filtros"));
 		tabs->addTab(build_history(), T("Pestana.Historial"));
+		tabs->addTab(build_poll(), T("Pestana.Encuesta"));
 		v->addWidget(tabs, 1);
 
 		/* pie: version, guia y actualizaciones */
@@ -942,11 +1521,13 @@ private:
 	struct ChRow {
 		QComboBox *net;
 		QLineEdit *name;
+		QLineEdit *key; /* clave de la API (solo Starvios) */
+		QLabel *key_link;
 		QCheckBox *on;
 		QWidget *w;
 	};
 	std::vector<ChRow> ch;
-	QCheckBox *show_net[4];
+	QCheckBox *show_net[TC_PLATFORM_COUNT];
 	/* voz */
 	QCheckBox *voice_on;
 	QButtonGroup *voice_mode, *side_mode;
@@ -979,6 +1560,7 @@ private:
 		search->setClearButtonEnabled(true);
 		search->setFixedWidth(220);
 		top->addWidget(search);
+		top->addWidget(scene_button());
 		top->addWidget(font_buttons(false));
 		mv->addLayout(top);
 		list = new ChatList(SLOT_CHAT, false, nullptr);
@@ -988,6 +1570,7 @@ private:
 		auto *test = new QPushButton(T("Panel.Probar"));
 		test->setToolTip(T("Panel.ProbarAyuda"));
 		bottom->addWidget(test);
+		bottom->addWidget(float_button());
 		bottom->addStretch(1);
 		to_end = new QPushButton(T("Panel.IrAlFinal"));
 		to_end->setVisible(false);
@@ -1032,6 +1615,10 @@ private:
 		ecv->addWidget(src_info);
 		auto *add_src = new QPushButton(T("Panel.AnadirFuente"));
 		ecv->addWidget(add_src);
+		auto *add_viewers = new QPushButton(T("Panel.AnadirEspectadores"));
+		add_viewers->setToolTip(T("Panel.AnadirEspectadoresAyuda"));
+		ecv->addWidget(add_viewers);
+		connect(add_viewers, &QPushButton::clicked, this, []() { A->add_extra_source(2); });
 		auto *row = new QHBoxLayout();
 		side_style = new QComboBox();
 		side_bg = new QComboBox();
@@ -1100,7 +1687,7 @@ private:
 		});
 		connect(test, &QPushButton::clicked, this, []() {
 			static int n = 0;
-			A->test_message(n % 4, n % 5 == 3 ? TC_EV_PAID : n % 5 == 4 ? TC_EV_NOTICE : TC_EV_CHAT);
+			A->test_message(n % TC_PLATFORM_COUNT, n % 5 == 3 ? TC_EV_PAID : n % 5 == 4 ? TC_EV_NOTICE : TC_EV_CHAT);
 			n++;
 		});
 		connect(list->selectionModel(), &QItemSelectionModel::currentChanged, this, [this]() { refresh_selected(); });
@@ -1263,7 +1850,7 @@ private:
 		v->addSpacing(10);
 		v->addWidget(section(T("Plataformas.Mostrar")));
 		auto *nets = new QHBoxLayout();
-		for (int i = 0; i < 4; i++) {
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++) {
 			show_net[i] = new QCheckBox(kNetName[i]);
 			nets->addWidget(show_net[i]);
 			connect(show_net[i], &QCheckBox::toggled, this, [this, i](bool on) {
@@ -1286,14 +1873,17 @@ private:
 		return w;
 	}
 
-	void add_row(int platform, const QString &name, bool on)
+	void add_row(int platform, const QString &name, bool on, const QString &key = QString())
 	{
 		ChRow r;
 		r.w = new QWidget();
-		auto *h = new QHBoxLayout(r.w);
-		h->setContentsMargins(0, 2, 0, 2);
+		auto *outer = new QVBoxLayout(r.w);
+		outer->setContentsMargins(0, 2, 0, 2);
+		outer->setSpacing(3);
+		auto *h = new QHBoxLayout();
+		h->setContentsMargins(0, 0, 0, 0);
 		r.net = new QComboBox();
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 			r.net->addItem(kNetName[i]);
 		r.net->setCurrentIndex(platform);
 		r.name = new QLineEdit(name);
@@ -1301,10 +1891,28 @@ private:
 		r.on->setChecked(on);
 		auto *del = new QPushButton("✕");
 		del->setFixedWidth(36);
-		auto upd_ph = [r]() {
-			const char *ph[4] = {"Plataformas.EjTwitch", "Plataformas.EjKick", "Plataformas.EjYouTube",
-					     "Plataformas.EjTikTok"};
-			r.name->setPlaceholderText(T(ph[r.net->currentIndex()]));
+		/* Starvios: clave opcional de su API oficial (follows y respaldo) */
+		auto *kh = new QHBoxLayout();
+		kh->setContentsMargins(0, 0, 0, 0);
+		r.key = new QLineEdit(key);
+		r.key->setEchoMode(QLineEdit::Password);
+		r.key->setPlaceholderText(T("Plataformas.ClaveStarvios"));
+		r.key->setToolTip(T("Plataformas.ClaveStarviosAyuda"));
+		r.key_link = new QLabel(QString("<a href=\"https://starvios.com/apps/developers\" style=\"color:#e07bc8\">%1</a>")
+						.arg(T("Plataformas.CrearClave")));
+		r.key_link->setOpenExternalLinks(true);
+		r.key_link->setToolTip(T("Plataformas.ClaveStarviosAyuda"));
+		kh->addSpacing(r.net->sizeHint().width() + 6);
+		kh->addWidget(r.key, 1);
+		kh->addWidget(r.key_link);
+		auto *key_row = new QWidget();
+		key_row->setLayout(kh);
+		auto upd_ph = [r, key_row]() {
+			const char *ph[TC_PLATFORM_COUNT] = {"Plataformas.EjTwitch", "Plataformas.EjKick", "Plataformas.EjYouTube",
+							     "Plataformas.EjTikTok", "Plataformas.EjStarvios"};
+			int i = r.net->currentIndex();
+			r.name->setPlaceholderText(T(ph[i >= 0 && i < TC_PLATFORM_COUNT ? i : 0]));
+			key_row->setVisible(i == TC_STARVIOS);
 		};
 		upd_ph();
 		connect(r.net, QOverload<int>::of(&QComboBox::currentIndexChanged), r.w, upd_ph);
@@ -1312,6 +1920,8 @@ private:
 		h->addWidget(r.name, 1);
 		h->addWidget(r.on);
 		h->addWidget(del);
+		outer->addLayout(h);
+		outer->addWidget(key_row);
 		ch_rows->addWidget(r.w);
 		QWidget *rw = r.w;
 		connect(del, &QPushButton::clicked, this, [this, rw]() {
@@ -1337,6 +1947,7 @@ private:
 			tc_channel_cfg &x = c.ch[c.num_ch++];
 			x.platform = r.net->currentIndex();
 			copy_to(x.channel, sizeof(x.channel), name);
+			copy_to(x.key, sizeof(x.key), x.platform == TC_STARVIOS ? r.key->text().trimmed() : QString());
 			x.enabled = r.on->isChecked();
 		}
 		A->set_config(&c);
@@ -1504,6 +2115,8 @@ private:
 		auto *top = new QHBoxLayout();
 		auto *filters = new FilterBar(false);
 		top->addWidget(filters, 1);
+		top->addWidget(scene_button());
+		top->addWidget(float_button());
 		top->addWidget(font_buttons(true));
 		auto *full = new QPushButton(T("Panel.PantallaCompleta"));
 		full->setToolTip(T("Panel.PantallaCompletaAyuda"));
@@ -1558,6 +2171,250 @@ private:
 		if (!g_prompter)
 			g_prompter = new PrompterWindow();
 		g_prompter->show_on(scr);
+	}
+
+	/* ---------------------------------------------------- encuesta multired */
+	QLineEdit *poll_q = nullptr, *poll_opt[TC_POLL_MAX];
+	QComboBox *poll_time = nullptr;
+	QPushButton *poll_open = nullptr, *poll_close = nullptr, *poll_clear = nullptr, *poll_test = nullptr;
+	QLabel *poll_preview = nullptr, *poll_detail = nullptr, *poll_state = nullptr, *poll_src = nullptr;
+	uint32_t poll_rev = (uint32_t)-1;
+	int poll_left = -2;
+
+	QWidget *build_poll()
+	{
+		auto *w = new QWidget();
+		auto *h = new QHBoxLayout(w);
+		h->setContentsMargins(18, 16, 18, 16);
+		h->setSpacing(22);
+		auto *left = new QVBoxLayout();
+		left->setSpacing(8);
+		left->addWidget(section(T("Encuesta.Nueva")));
+		poll_q = new QLineEdit();
+		poll_q->setPlaceholderText(T("Encuesta.Pregunta"));
+		poll_q->setMaxLength(150);
+		left->addWidget(poll_q);
+		for (int i = 0; i < TC_POLL_MAX; i++) {
+			auto *row = new QHBoxLayout();
+			auto *n = new QLabel(QString::number(i + 1));
+			n->setFixedWidth(22);
+			n->setAlignment(Qt::AlignCenter);
+			n->setStyleSheet("background:#263041;border-radius:5px;font-weight:bold;padding:4px 0;");
+			row->addWidget(n);
+			poll_opt[i] = new QLineEdit();
+			poll_opt[i]->setMaxLength(70);
+			poll_opt[i]->setPlaceholderText(QString(T(i < 2 ? "Encuesta.Opcion" : "Encuesta.OpcionOpcional")).arg(i + 1));
+			row->addWidget(poll_opt[i], 1);
+			left->addLayout(row);
+		}
+		auto *trow = new QHBoxLayout();
+		trow->addWidget(new QLabel(T("Encuesta.Duracion")));
+		poll_time = new QComboBox();
+		const int secs[] = {0, 30, 60, 120, 180, 300, 600};
+		for (int sec : secs)
+			poll_time->addItem(sec == 0 ? T("Encuesta.SinLimite")
+				   : sec < 60       ? QString(T("Encuesta.Segundos")).arg(sec)
+						    : QString(T("Encuesta.Minutos")).arg(sec / 60),
+					   sec);
+		poll_time->setCurrentIndex(3);
+		trow->addWidget(poll_time, 1);
+		left->addLayout(trow);
+		auto *brow = new QHBoxLayout();
+		poll_open = new QPushButton(T("Encuesta.Abrir"));
+		poll_open->setObjectName("primary");
+		poll_close = new QPushButton(T("Encuesta.CerrarVotacion"));
+		poll_clear = new QPushButton(T("Encuesta.Quitar"));
+		poll_clear->setToolTip(T("Encuesta.QuitarAyuda"));
+		brow->addWidget(poll_open);
+		brow->addWidget(poll_close);
+		brow->addWidget(poll_clear);
+		brow->addStretch(1);
+		left->addLayout(brow);
+		auto *hint = new QLabel(T("Encuesta.Ayuda"));
+		hint->setObjectName("hint");
+		hint->setWordWrap(true);
+		left->addWidget(hint);
+		left->addSpacing(6);
+		left->addWidget(section(T("Encuesta.EnEscena")));
+		poll_src = new QLabel();
+		poll_src->setObjectName("hint");
+		poll_src->setWordWrap(true);
+		left->addWidget(poll_src);
+		auto *srow = new QHBoxLayout();
+		auto *add = new QPushButton(T("Encuesta.AnadirFuente"));
+		poll_test = new QPushButton(T("Encuesta.VotoPrueba"));
+		poll_test->setToolTip(T("Encuesta.VotoPruebaAyuda"));
+		srow->addWidget(add);
+		srow->addWidget(poll_test);
+		srow->addStretch(1);
+		left->addLayout(srow);
+		left->addStretch(1);
+		h->addLayout(left, 5);
+
+		auto *right = new QVBoxLayout();
+		right->setSpacing(8);
+		right->addWidget(section(T("Encuesta.Resultados")));
+		poll_state = new QLabel();
+		poll_state->setStyleSheet("font-weight:600;");
+		right->addWidget(poll_state);
+		poll_preview = new QLabel();
+		poll_preview->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+		poll_preview->setMinimumHeight(120);
+		right->addWidget(poll_preview);
+		poll_detail = new QLabel();
+		poll_detail->setTextFormat(Qt::RichText);
+		poll_detail->setWordWrap(true);
+		right->addWidget(poll_detail);
+		right->addStretch(1);
+		h->addLayout(right, 6);
+
+		connect(poll_open, &QPushButton::clicked, this, [this]() {
+			QByteArray q = poll_q->text().trimmed().toUtf8();
+			QByteArray o[TC_POLL_MAX];
+			const char *ptr[TC_POLL_MAX];
+			int n = 0;
+			for (int i = 0; i < TC_POLL_MAX; i++) {
+				o[i] = poll_opt[i]->text().trimmed().toUtf8();
+				if (!o[i].isEmpty())
+					ptr[n++] = o[i].constData();
+			}
+			if (n < 2) {
+				poll_state->setText("<span style=\"color:#cf4655;\">" + T("Encuesta.FaltanOpciones") + "</span>");
+				return;
+			}
+			A->poll_start(q.constData(), ptr, n, poll_time->currentData().toInt());
+			if (A->extra_source_count(1) == 0)
+				A->add_extra_source(1); /* primera vez: la pone en la escena actual */
+			refresh_poll(true);
+		});
+		connect(poll_close, &QPushButton::clicked, this, [this]() {
+			A->poll_stop();
+			refresh_poll(true);
+		});
+		connect(poll_clear, &QPushButton::clicked, this, [this]() {
+			A->poll_clear();
+			refresh_poll(true);
+		});
+		connect(poll_test, &QPushButton::clicked, this, [this]() {
+			A->poll_test_vote();
+			refresh_poll(true);
+		});
+		connect(add, &QPushButton::clicked, this, [this]() {
+			A->add_extra_source(1);
+			refresh_poll(true);
+		});
+		auto *t = new QTimer(w);
+		connect(t, &QTimer::timeout, this, [this]() {
+			if (poll_preview->isVisible())
+				refresh_poll(false);
+		});
+		t->start(250);
+		refresh_poll(true);
+		/* pruebas automaticas (capturas): "pregunta|opcion|opcion..." y votos de prueba */
+		if (const char *e = getenv("TOTALCHATRON_ENCUESTA")) {
+			QStringList parts = QString::fromUtf8(e).split('|');
+			poll_q->setText(parts.value(0));
+			for (int i = 0; i < TC_POLL_MAX; i++)
+				poll_opt[i]->setText(parts.value(i + 1));
+			QTimer::singleShot(1500, this, [this]() {
+				poll_open->click();
+				for (int i = 0; i < 37; i++)
+					QTimer::singleShot(300 + i * 150, this, []() { A->poll_test_vote(); });
+			});
+		}
+		return w;
+	}
+
+	void refresh_poll(bool force)
+	{
+		if (Store::stopped)
+			return;
+		tc_ui_poll p;
+		A->poll_get(&p);
+		if (!force && p.rev == poll_rev && p.seconds_left == poll_left)
+			return;
+		poll_rev = p.rev;
+		poll_left = p.seconds_left;
+		const bool open = p.state == TC_POLL_OPEN;
+		poll_close->setEnabled(open);
+		poll_clear->setEnabled(p.state != TC_POLL_NONE);
+		poll_test->setEnabled(open);
+		poll_open->setText(open ? T("Encuesta.AbrirOtra") : T("Encuesta.Abrir"));
+		int ns = A->extra_source_count(1);
+		poll_src->setText(ns > 0 ? QString(T("Encuesta.FuentesEnEscena")).arg(ns) : T("Encuesta.SinFuente"));
+		if (p.state == TC_POLL_NONE) {
+			poll_state->setText(T("Encuesta.Ninguna"));
+			poll_preview->clear();
+			poll_detail->clear();
+			return;
+		}
+		QString st = open ? T("Encuesta.Abierta") : T("Encuesta.Cerrada");
+		if (open && p.seconds_left >= 0)
+			st += QString(" · %1:%2").arg(p.seconds_left / 60).arg(p.seconds_left % 60, 2, 10, QChar('0'));
+		poll_state->setText(st);
+		/* la misma tarjeta que sale en la escena */
+		tc_config c;
+		A->get_config(&c);
+		tc_raster_style rs = {};
+		rs.id = c.style;
+		rs.background = c.background;
+		rs.font_px = 16;
+		rs.radius = 6;
+		rs.bg = 0xF011161D;
+		rs.text = 0xFFE6EBF0;
+		rs.font_body = "Inter";
+		rs.font_label = "Oswald";
+		tc_raster_poll_in in = {};
+		in.style = &rs;
+		in.width = std::clamp(poll_preview->width(), 320, 620);
+		QByteArray title = T(open ? "Encuesta.Rotulo" : "Encuesta.RotuloFin").toUtf8();
+		in.title = title.constData();
+		in.question = p.question;
+		in.num_options = p.num_options;
+		int best = -1, best_n = 0;
+		bool tie = false;
+		QString detail;
+		for (int i = 0; i < p.num_options; i++) {
+			in.options[i] = p.options[i];
+			int ov = 0;
+			QString per;
+			for (int j = 0; j < TC_PLATFORM_COUNT; j++) {
+				in.votes[i][j] = p.votes[i][j];
+				ov += p.votes[i][j];
+				if (p.votes[i][j] > 0)
+					per += QString("&nbsp;%1&nbsp;%2").arg(chip_html(j, 12)).arg(p.votes[i][j]);
+			}
+			in.frac[i] = p.total > 0 ? float(ov) / float(p.total) : 0.f;
+			if (ov > best_n) {
+				best = i;
+				best_n = ov;
+				tie = false;
+			} else if (ov == best_n && ov > 0) {
+				tie = true;
+			}
+			detail += QString("<b>%1.</b> %2 — <b>%3</b>%4<br>")
+					  .arg(i + 1)
+					  .arg(esc(u8(p.options[i])))
+					  .arg(ov)
+					  .arg(per);
+		}
+		in.total = p.total;
+		in.winner = !open && !tie ? best : -1;
+		QByteArray votes = QString(T(p.total == 1 ? "Encuesta.Voto" : "Encuesta.Votos")).replace("%d", QString::number(p.total)).toUtf8();
+		in.votes_text = votes.constData();
+		QByteArray foot = (open ? QString(T("Encuesta.ComoVotarCorto")) : T("Encuesta.Cerrada")).toUtf8();
+		in.footer = foot.constData();
+		QByteArray timer = open && p.seconds_left >= 0
+					   ? QString("%1:%2").arg(p.seconds_left / 60).arg(p.seconds_left % 60, 2, 10, QChar('0')).toUtf8()
+					   : QByteArray();
+		in.timer = timer.constData();
+		tc_raster_out out = {};
+		if (tc_raster_poll(TC_RASTER_ABI, &in, &out) && out.rgba) {
+			QImage img(out.rgba, out.width, out.height, out.stride, QImage::Format_RGBA8888_Premultiplied);
+			poll_preview->setPixmap(QPixmap::fromImage(img.copy()));
+		}
+		tc_raster_free(&out);
+		poll_detail->setText(detail);
 	}
 
 	QWidget *build_history()
@@ -1650,11 +2507,12 @@ private:
 	void refresh_activity()
 	{
 		auto *st = Store::get();
-		int per[4] = {0, 0, 0, 0};
+		int per[TC_PLATFORM_COUNT] = {0};
 		for (auto &r : st->recent)
-			per[r.second]++;
+			if (r.second >= 0 && r.second < TC_PLATFORM_COUNT)
+				per[r.second]++;
 		QString rate;
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 			rate += QString("%1 <b>%2</b> %3<br>").arg(chip_html(i)).arg(per[i]).arg(T("Panel.PorMinuto"));
 		act_rate->setText(rate);
 		std::vector<std::pair<int, QString>> top;
@@ -1727,19 +2585,19 @@ public:
 			f_words->setPlainText(u8(c.blocked_words));
 		if (!f_users->hasFocus())
 			f_users->setPlainText(u8(c.blocked_users));
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 			show_net[i]->setChecked(c.show_platform[i]);
 		/* filas de canales: solo si cambian (no pisar lo que se escribe) */
 		bool same = (int)ch.size() == c.num_ch;
 		for (int i = 0; same && i < c.num_ch; i++)
 			same = ch[i].net->currentIndex() == c.ch[i].platform && ch[i].name->text() == u8(c.ch[i].channel) &&
-			       ch[i].on->isChecked() == c.ch[i].enabled;
+			       ch[i].key->text() == u8(c.ch[i].key) && ch[i].on->isChecked() == c.ch[i].enabled;
 		if (!same) {
 			for (auto &r : ch)
 				delete r.w;
 			ch.clear();
 			for (int i = 0; i < c.num_ch; i++)
-				add_row(c.ch[i].platform, u8(c.ch[i].channel), c.ch[i].enabled);
+				add_row(c.ch[i].platform, u8(c.ch[i].channel), c.ch[i].enabled, u8(c.ch[i].key));
 			if (c.num_ch == 0)
 				add_row(TC_TWITCH, "", true);
 		}
@@ -1750,6 +2608,7 @@ public:
 	/* Vista previa con el mismo dibujo que la fuente en escena */
 	void update_preview(const tc_config &c)
 	{
+		sync_look(); /* el chat con «Diseno de escena» sigue al estilo elegido */
 		const int W = 440, H = 520;
 		QImage img(W, H, QImage::Format_RGBA8888_Premultiplied);
 		QPainter p(&img);
@@ -1861,6 +2720,7 @@ public:
 		pause->setToolTip(T("Panel.PausarAyuda"));
 		pause->setFixedWidth(40);
 		head->addWidget(open);
+		head->addWidget(float_button(true));
 		head->addWidget(pause);
 		v->addLayout(head);
 		auto *filters = new FilterBar(false);
@@ -1871,6 +2731,9 @@ public:
 		auto *foot = new QHBoxLayout();
 		voice = new QCheckBox(T("Pestana.Voz"));
 		foot->addWidget(voice);
+		auto *scene = scene_button();
+		scene->setText(T("Flotante.Escena"));
+		foot->addWidget(scene);
 		foot->addStretch(1);
 		foot->addWidget(font_buttons(false));
 		auto *end = new QPushButton("↓");
@@ -1949,7 +2812,18 @@ extern "C" TC_PANEL_API void *tc_dock_create(int abi, const struct tc_core_api *
 	if (abi != TC_UI_ABI || !api || api->abi != TC_UI_ABI || !qApp)
 		return nullptr;
 	A = api;
-	return new Dock();
+	auto *d = new Dock();
+	/* el chat flotante quedo abierto al cerrar OBS: se vuelve a abrir */
+	tc_config c;
+	A->get_config(&c);
+	if (c.float_open || getenv("TOTALCHATRON_FLOTANTE"))
+		QTimer::singleShot(1200, qApp, []() {
+			if (!Store::stopped) {
+				float_window()->open();
+				g_float_changed();
+			}
+		});
+	return d;
 }
 
 extern "C" TC_PANEL_API int tc_panel_state(char *geom, size_t n)
@@ -1985,6 +2859,12 @@ extern "C" TC_PANEL_API int tc_panel_restore(int abi, const struct tc_core_api *
 
 extern "C" TC_PANEL_API void tc_panel_close(void)
 {
+	if (g_float) {
+		/* se guarda abierto o cerrado para la proxima vez */
+		g_float->save(g_float->isVisible());
+		g_float->hide();
+		delete g_float.data();
+	}
 	Store::get()->stop();
 	if (g_prompter) {
 		g_prompter->hide();

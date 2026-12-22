@@ -15,6 +15,7 @@ struct tc_channel_cfg {
 	int platform; /* tc_platform_t */
 	char channel[128];
 	bool enabled;
+	char key[128]; /* clave de la API de la red (Starvios: stv_...); vacia si no hace falta */
 };
 
 enum tc_voice_mode { TC_VOICE_ALL = 0, TC_VOICE_EVENTS, TC_VOICE_MODS_SUBS };
@@ -30,7 +31,7 @@ struct tc_config {
 	int font_px;         /* 12-40 */
 	int max_msgs;        /* 1-30 */
 	bool show_events;    /* subs, regalos, raids... */
-	bool show_platform[4];
+	bool show_platform[5]; /* tc_platform_t */
 	/* voz */
 	bool voice_on;
 	int voice_mode;   /* tc_voice_mode */
@@ -42,6 +43,12 @@ struct tc_config {
 	int panel_px; /* letra de la lista del chat, 10-40 */
 	int live_px;  /* letra de la pestana En directo y de la lectura, 12-72 */
 	int prompt_mask; /* redes en la lectura a pantalla completa (bit = plataforma) */
+	bool panel_scene; /* chat de la ventana con el diseno de la escena */
+	/* chat flotante (ventana siempre encima, transparente) */
+	bool float_open;      /* abierto al cerrar OBS: se vuelve a abrir */
+	int float_px;         /* letra, 10-72 */
+	int float_alpha;      /* opacidad del fondo de los mensajes, 0-100 */
+	char float_geom[256]; /* posicion y tamano (base64 de Qt) */
 	/* filtros */
 	bool hide_commands; /* mensajes que empiezan por ! */
 	bool hide_bots;     /* Nightbot, StreamElements, Moobot... */

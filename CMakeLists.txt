@@ -14,7 +14,7 @@ if(NOT WIN32)
 endif()
 add_library(totalchatron MODULE
   src/plugin-main.c src/conn.c src/ws.c src/http.c
-  src/twitch.c src/kick.c src/youtube.c src/tiktok.c
+  src/twitch.c src/kick.c src/youtube.c src/tiktok.c src/starvios.c src/emotes3p.c src/poll.c src/extra-sources.c
   src/chat-source.c src/qtbridge.c src/raster-qt.cpp
   src/config.c src/hub.c src/ui-core.c src/voice.c src/emote-img.c src/guide.c src/updater.c src/guide-qt.cpp src/panel-qt.cpp)
 set_target_properties(totalchatron PROPERTIES PREFIX "")

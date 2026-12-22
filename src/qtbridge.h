@@ -11,6 +11,7 @@ struct tc_qt_fns {
 	tc_raster_card_fn raster_card;
 	tc_raster_free_fn raster_free;
 	tc_raster_viewers_fn raster_viewers;
+	tc_raster_poll_fn raster_poll;
 	tc_raster_load_fonts_fn load_fonts;
 	ct_guide_qt_show_fn guide_show;
 	ct_codepoti_menu_add_fn menu_add;

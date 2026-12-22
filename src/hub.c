@@ -19,6 +19,8 @@
 #include <stdio.h>
 #include <time.h>
 #include "hub.h"
+#include "emotes3p.h"
+#include "poll.h"
 #include "config.h"
 #include "chat-source.h"
 #include "version.h"
@@ -34,6 +36,7 @@ struct hist_extra {
 struct slot {
 	int platform;
 	char channel[128];
+	char key[128];
 	bool enabled;
 	tc_conn_t *conn;
 	int status;
@@ -55,7 +58,7 @@ static bool signal_added;
 
 void (*tc_hub_voice_say)(const char *text, int rate, int volume);
 
-static const char *plat_id[TC_PLATFORM_COUNT] = {"twitch", "kick", "youtube", "tiktok"};
+static const char *plat_id[TC_PLATFORM_COUNT] = {"twitch", "kick", "youtube", "tiktok", "starvios"};
 
 static void copy(char *dst, size_t n, const char *src)
 {
@@ -100,7 +103,7 @@ static const char *bots = "nightbot,streamelements,moobot,streamlabs,fossabot,wi
 static bool filtered(const tc_msg_t *m, const char *user_low)
 {
 	const struct tc_config *c = &cfg;
-	if (m->platform >= 0 && m->platform < 4 && !c->show_platform[m->platform])
+	if (m->platform >= 0 && m->platform < TC_PLATFORM_COUNT && !c->show_platform[m->platform])
 		return true;
 	if ((m->kind == TC_EV_NOTICE || m->kind == TC_EV_PAID) && !c->show_events)
 		return true;
@@ -325,6 +328,7 @@ void tc_hub_push(const tc_msg_t *m)
 	speak = !u.filtered && voice_wants(&u);
 	pthread_mutex_unlock(&mtx);
 
+	tc_poll_message(m); /* votos de la encuesta (aunque el mensaje este filtrado) */
 	if (show)
 		tc_chat_sources_broadcast(m);
 	if (speak)
@@ -364,7 +368,7 @@ void tc_hub_apply_config(void)
 	same = num_slots == c.num_ch;
 	for (int i = 0; same && i < c.num_ch; i++)
 		same = slots[i].platform == c.ch[i].platform && slots[i].enabled == c.ch[i].enabled &&
-		       !strcmp(slots[i].channel, c.ch[i].channel);
+		       !strcmp(slots[i].channel, c.ch[i].channel) && !strcmp(slots[i].key, c.ch[i].key);
 	if (!same) {
 		for (int i = 0; i < num_slots; i++) {
 			old[i] = slots[i].conn;
@@ -374,6 +378,7 @@ void tc_hub_apply_config(void)
 		for (int i = 0; i < num_slots; i++) {
 			slots[i].platform = c.ch[i].platform;
 			copy(slots[i].channel, sizeof(slots[i].channel), c.ch[i].channel);
+			copy(slots[i].key, sizeof(slots[i].key), c.ch[i].key);
 			slots[i].enabled = c.ch[i].enabled;
 			slots[i].status = c.ch[i].enabled ? TC_ST_CONNECTING : TC_ST_STOPPED;
 			slots[i].text[0] = 0;
@@ -392,7 +397,7 @@ void tc_hub_apply_config(void)
 	for (int i = 0; i < c.num_ch; i++) {
 		if (!c.ch[i].enabled)
 			continue;
-		tc_conn_t *cn = tc_conn_start((tc_platform_t)c.ch[i].platform, c.ch[i].channel, on_conn_msg,
+		tc_conn_t *cn = tc_conn_start((tc_platform_t)c.ch[i].platform, c.ch[i].channel, c.ch[i].key, on_conn_msg,
 					      (void *)(intptr_t)i);
 		pthread_mutex_lock(&mtx);
 		slots[i].conn = cn;
@@ -409,6 +414,8 @@ void tc_hub_init(void)
 
 void tc_hub_shutdown(void)
 {
+	tc_emotes3p_shutdown();
+	tc_poll_shutdown();
 	tc_conn_t *old[TC_MAX_CHANNELS] = {0};
 	pthread_mutex_lock(&mtx);
 	for (int i = 0; i < num_slots; i++) {
@@ -455,9 +462,9 @@ int tc_hub_status(struct tc_ui_status *out, int max)
 		out[n].viewers = slots[i].enabled ? slots[i].viewers : -1;
 		const char *fake = getenv("TOTALCHATRON_ESPECTADORES"); /* pruebas */
 		if (fake && *fake) {
-			long long v[4] = {-1, -1, -1, -1};
-			sscanf(fake, "%lld,%lld,%lld,%lld", &v[0], &v[1], &v[2], &v[3]);
-			out[n].viewers = slots[i].platform >= 0 && slots[i].platform < 4 ? v[slots[i].platform] : -1;
+			long long v[TC_PLATFORM_COUNT] = {-1, -1, -1, -1, -1};
+			sscanf(fake, "%lld,%lld,%lld,%lld,%lld", &v[0], &v[1], &v[2], &v[3], &v[4]);
+			out[n].viewers = slots[i].platform >= 0 && slots[i].platform < TC_PLATFORM_COUNT ? v[slots[i].platform] : -1;
 		}
 	}
 	pthread_mutex_unlock(&mtx);
@@ -470,11 +477,11 @@ long long tc_hub_viewers(long long out[TC_PLATFORM_COUNT])
 	long long total = -1;
 	for (int p = 0; p < TC_PLATFORM_COUNT; p++)
 		out[p] = -1;
-	/* pruebas (capturas): TOTALCHATRON_ESPECTADORES="tw,kk,yt,tt" (-1 = no sale) */
+	/* pruebas (capturas): TOTALCHATRON_ESPECTADORES="tw,kk,yt,tt,sv" (-1 = no sale) */
 	const char *fake = getenv("TOTALCHATRON_ESPECTADORES");
 	if (fake && *fake) {
-		long long v[4] = {-1, -1, -1, -1};
-		sscanf(fake, "%lld,%lld,%lld,%lld", &v[0], &v[1], &v[2], &v[3]);
+		long long v[TC_PLATFORM_COUNT] = {-1, -1, -1, -1, -1};
+		sscanf(fake, "%lld,%lld,%lld,%lld,%lld", &v[0], &v[1], &v[2], &v[3], &v[4]);
 		for (int p = 0; p < TC_PLATFORM_COUNT; p++) {
 			out[p] = v[p];
 			if (v[p] >= 0)
@@ -494,10 +501,10 @@ long long tc_hub_viewers(long long out[TC_PLATFORM_COUNT])
 	return total;
 }
 
-void tc_hub_counts(int out[4])
+void tc_hub_counts(int out[TC_PLATFORM_COUNT])
 {
 	pthread_mutex_lock(&mtx);
-	for (int i = 0; i < 4; i++)
+	for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 		out[i] = counts[i];
 	pthread_mutex_unlock(&mtx);
 }
@@ -645,5 +652,31 @@ void tc_hub_test_message(int platform, int kind)
 					 : m.kind == TC_EV_PAID ? "Prueba.Pago"
 								: "Prueba.Chat");
 	m.amount_text = m.kind == TC_EV_PAID ? "5,00 EUR" : NULL;
+	tc_hub_push(&m);
+}
+
+/* Voto de prueba (panel, pestana Encuesta): alguien de una red al azar vota
+ * una opcion al azar y sale en el chat como mensaje de prueba */
+void tc_hub_test_vote(void)
+{
+	static const char *users[] = {"PixelPanda", "Clara Vega", "lucia.plays", "Toni_RS", "NachoGG", "Martazz"};
+	struct tc_ui_poll p;
+	tc_poll_get(&p);
+	if (p.state != TC_POLL_OPEN || p.num_options < 1)
+		return;
+	long n = os_atomic_inc_long(&test_n);
+	uint64_t r = os_gettime_ns() / 1000;
+	tc_msg_t m = {0};
+	m.platform = (tc_platform_t)(r % TC_PLATFORM_COUNT);
+	m.kind = TC_EV_CHAT;
+	m.flags = TC_F_TEST;
+	char id[48], text[4] = {0};
+	snprintf(id, sizeof(id), "prueba-%ld", n);
+	text[0] = (char)('1' + (int)((r / 7) % (uint64_t)p.num_options));
+	m.id = id;
+	m.user = (char *)users[n % 6];
+	m.user_id = id;
+	m.channel = "prueba";
+	m.text = text;
 	tc_hub_push(&m);
 }

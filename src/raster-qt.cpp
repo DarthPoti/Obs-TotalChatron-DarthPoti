@@ -40,8 +40,8 @@
 namespace {
 
 const QColor net_color[TC_PLATFORM_COUNT] = {QColor(0x8b, 0x6f, 0xd6), QColor(0x53, 0xb2, 0x5d), QColor(0xd6, 0x52, 0x52),
-					     QColor(0x4f, 0xc1, 0xbb)};
-const char *net_chip[TC_PLATFORM_COUNT] = {"TW", "KK", "YT", "TT"};
+					     QColor(0x4f, 0xc1, 0xbb), QColor(0xe0, 0x7b, 0xc8)};
+const char *net_chip[TC_PLATFORM_COUNT] = {"TW", "KK", "YT", "TT", "SV"};
 
 QColor mix(const QColor &a, const QColor &b, double k) /* k = cuanto de b */
 {
@@ -1173,7 +1173,7 @@ extern "C" TC_UI_API int tc_raster_viewers(int abi, const struct tc_raster_viewe
 	const double pad_x = 14 * s, h = std::ceil(px * 2.2), chip_w = px * 1.45, chip_h = px * 1.0, gap = 9 * s;
 	const double dot = px * 0.42;
 	double w = pad_x + dot + 7 * s + ml.horizontalAdvance(label) + 8 * s + mb.horizontalAdvance(total);
-	for (int i = 0; i < 4; i++)
+	for (int i = 0; i < TC_PLATFORM_COUNT; i++)
 		if (in->per[i] != -1)
 			w += 2 * gap + chip_w + 6 * s + mn.horizontalAdvance(num(in->per[i]));
 	w += pad_x;
@@ -1210,7 +1210,7 @@ extern "C" TC_UI_API int tc_raster_viewers(int abi, const struct tc_raster_viewe
 	p.setPen(text);
 	p.drawText(QRectF(x, r.top(), mb.horizontalAdvance(total) + 2, r.height() - 2 * s), Qt::AlignVCenter | Qt::AlignLeft, total);
 	x += mb.horizontalAdvance(total);
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < TC_PLATFORM_COUNT; i++) {
 		if (in->per[i] == -1)
 			continue;
 		x += gap;
@@ -1237,6 +1237,177 @@ extern "C" TC_UI_API int tc_raster_viewers(int abi, const struct tc_raster_viewe
 	for (int yy = 0; yy < out->height; yy++)
 		memcpy(out->rgba + (size_t)yy * out->stride, outimg.constScanLine(yy), (size_t)out->stride);
 	return 1;
+}
+
+/* Copia una imagen a la salida en C (RGBA premultiplicado) */
+static int image_out(const QImage &img, struct tc_raster_out *out)
+{
+	QImage outimg = img.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+	out->width = outimg.width();
+	out->height = outimg.height();
+	out->stride = outimg.width() * 4;
+	out->rgba = (uint8_t *)malloc((size_t)out->stride * out->height);
+	if (!out->rgba)
+		return 0;
+	for (int yy = 0; yy < out->height; yy++)
+		memcpy(out->rgba + (size_t)yy * out->stride, outimg.constScanLine(yy), (size_t)out->stride);
+	return 1;
+}
+
+extern "C" TC_UI_API int tc_raster_poll(int abi, const struct tc_raster_poll_in *in, struct tc_raster_out *out)
+{
+	if (abi != TC_RASTER_ABI || !in || !out || !in->style)
+		return 0;
+	memset(out, 0, sizeof(*out));
+	const tc_raster_style &st = *in->style;
+	const Look k = look_for(st.id);
+	const double s = (st.font_px > 6 ? st.font_px : 17) / 17.0;
+	const int px = std::max(8, int(std::lround(17 * s)));
+	const int n = std::clamp(in->num_options, 0, 6);
+	const double W = std::max(220.0, (double)(in->width > 0 ? in->width : 520));
+	const double pad = 16 * s, gap = 8 * s, bar_h = std::ceil(px * 2.0);
+	const QColor text = k.text.isValid() ? k.text : QColor(0xe6, 0xeb, 0xf0);
+
+	QFont labelf(k.label_font);
+	labelf.setPixelSize(std::max(7, int(px * 0.66)));
+	labelf.setBold(k.label_font == "Oswald");
+	labelf.setLetterSpacing(QFont::AbsoluteSpacing, px * 0.08);
+	QFont qf(k.body);
+	qf.setPixelSize(std::max(8, int(px * 1.12)));
+	qf.setBold(true);
+	QFont of(k.body);
+	of.setPixelSize(px);
+	of.setBold(k.text_bold);
+	QFont pf(k.body);
+	pf.setPixelSize(px);
+	pf.setBold(true);
+	QFont numf("Inter");
+	numf.setPixelSize(std::max(7, int(px * 0.7)));
+	numf.setBold(true);
+	QFont footf(k.body);
+	footf.setPixelSize(std::max(7, int(px * 0.78)));
+
+	QFontMetricsF ml(labelf), mq(qf), mf(footf);
+	const QString question = QString::fromUtf8(in->question ? in->question : "");
+	const double inner = W - 2 * pad;
+	const QRectF qbr = mq.boundingRect(QRectF(0, 0, inner, 10000), Qt::TextWordWrap, question);
+	const double head_h = ml.height() + 4 * s;
+	const double q_h = question.isEmpty() ? 0 : qbr.height() + 6 * s;
+	const double foot_h = mf.height() + 6 * s;
+	const double H = pad + head_h + q_h + n * (bar_h + gap) + foot_h + pad * 0.6;
+	const int IW = int(std::ceil(W)) + 2, IH = int(std::ceil(H)) + 2;
+	QImage img(IW, IH, QImage::Format_ARGB32_Premultiplied);
+	img.fill(Qt::transparent);
+	QPainter p(&img);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setRenderHint(QPainter::TextAntialiasing);
+	const QRectF r(1, 1, IW - 2, IH - 2);
+	QColor bg = argb(st.bg ? st.bg : 0xE011161D);
+	if (k.visor)
+		bg = QColor(0, 0, 0, 235);
+	const double rad = std::max(2.0, st.radius * s);
+	p.setPen(QPen(QColor(255, 255, 255, 28), 1));
+	p.setBrush(bg);
+	p.drawRoundedRect(r, rad, rad);
+	p.setPen(Qt::NoPen);
+	/* franja roja/azul arriba (DarthPoti), dentro de la tarjeta */
+	{
+		QPainterPath card;
+		card.addRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), rad, rad);
+		p.save();
+		p.setClipPath(card);
+		p.fillRect(QRectF(r.left(), r.top(), r.width() / 2, 3 * s), QColor(0xcf, 0x46, 0x55));
+		p.fillRect(QRectF(r.center().x(), r.top(), r.width() / 2, 3 * s), QColor(0x3e, 0x8f, 0xd6));
+		p.restore();
+	}
+
+	double y = r.top() + pad;
+	const double x0 = r.left() + pad;
+	/* rotulo ENCUESTA + votos totales a la derecha */
+	p.setFont(labelf);
+	p.setPen(QColor(0x3e, 0x8f, 0xd6));
+	const QString title = QString::fromUtf8(in->title ? in->title : "").toUpper();
+	p.drawText(QRectF(x0, y, inner, ml.height()), Qt::AlignLeft | Qt::AlignVCenter, title);
+	p.setPen(QColor(text.red(), text.green(), text.blue(), 170));
+	const QString tim = QString::fromUtf8(in->timer ? in->timer : "");
+	p.drawText(QRectF(x0, y, inner, ml.height()), Qt::AlignRight | Qt::AlignVCenter, tim);
+	y += head_h;
+	if (!question.isEmpty()) {
+		p.setFont(qf);
+		p.setPen(text);
+		p.drawText(QRectF(x0, y, inner, qbr.height() + 2), Qt::TextWordWrap | Qt::AlignLeft, question);
+		y += q_h;
+	}
+	for (int i = 0; i < n; i++) {
+		const QRectF bar(x0, y, inner, bar_h);
+		const double br = std::min(bar_h / 2, std::max(2.0, st.radius * s * 0.8));
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(255, 255, 255, 18));
+		p.drawRoundedRect(bar, br, br);
+		/* relleno: un tramo por red, con su color */
+		const double f = std::clamp((double)in->frac[i], 0.0, 1.0);
+		int ov = 0;
+		for (int j = 0; j < TC_PLATFORM_COUNT; j++)
+			ov += std::max(0, in->votes[i][j]);
+		if (f > 0.001) {
+			QPainterPath clip;
+			clip.addRoundedRect(QRectF(bar.left(), bar.top(), bar.width() * f, bar.height()), br, br);
+			p.save();
+			p.setClipPath(clip);
+			double x = bar.left();
+			for (int j = 0; j < TC_PLATFORM_COUNT; j++) {
+				if (in->votes[i][j] <= 0 || ov <= 0)
+					continue;
+				const double w = bar.width() * f * in->votes[i][j] / ov;
+				QColor c = net_color[j];
+				c.setAlpha(i == in->winner ? 235 : 190);
+				p.fillRect(QRectF(x, bar.top(), w + 0.5, bar.height()), c);
+				x += w;
+			}
+			p.restore();
+		}
+		if (i == in->winner) {
+			p.setBrush(Qt::NoBrush);
+			p.setPen(QPen(QColor(0xe9, 0xb9, 0x49), std::max(1.0, 2 * s)));
+			p.drawRoundedRect(bar.adjusted(1, 1, -1, -1), br, br);
+		}
+		/* numero de la opcion */
+		const double nd = bar_h * 0.72;
+		const QRectF numr(bar.left() + (bar_h - nd) / 2, bar.top() + (bar_h - nd) / 2, nd, nd);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0, 0, 0, 120));
+		p.drawRoundedRect(numr, nd * 0.3, nd * 0.3);
+		p.setFont(numf);
+		p.setPen(QColor(255, 255, 255));
+		p.drawText(numr, Qt::AlignCenter, QString::number(i + 1));
+		/* porcentaje y votos a la derecha, texto de la opcion a la izquierda */
+		const int pct = in->total > 0 ? int(std::lround(100.0 * ov / in->total)) : 0;
+		const QString right = QString("%1%").arg(pct);
+		p.setFont(pf);
+		const double rw = QFontMetricsF(pf).horizontalAdvance(right) + 4;
+		p.setPen(QColor(255, 255, 255));
+		p.drawText(QRectF(bar.right() - rw - 10 * s, bar.top(), rw, bar.height()), Qt::AlignRight | Qt::AlignVCenter, right);
+		p.setFont(of);
+		const double tx = numr.right() + 9 * s, tw = bar.right() - rw - 18 * s - tx;
+		const QString opt = QFontMetricsF(of).elidedText(QString::fromUtf8(in->options[i] ? in->options[i] : ""),
+								  Qt::ElideRight, tw);
+		/* sombra suave para que se lea sobre cualquier color */
+		p.setPen(QColor(0, 0, 0, 140));
+		p.drawText(QRectF(tx + 1, bar.top() + 1, tw, bar.height()), Qt::AlignLeft | Qt::AlignVCenter, opt);
+		p.setPen(QColor(255, 255, 255));
+		p.drawText(QRectF(tx, bar.top(), tw, bar.height()), Qt::AlignLeft | Qt::AlignVCenter, opt);
+		y += bar_h + gap;
+	}
+	/* pie: como se vota (o «Resultados») y votos totales */
+	p.setFont(footf);
+	p.setPen(QColor(text.red(), text.green(), text.blue(), 170));
+	const QString foot = QString::fromUtf8(in->footer ? in->footer : "");
+	p.drawText(QRectF(x0, y, inner, mf.height() + 2), Qt::AlignLeft | Qt::AlignVCenter,
+		   mf.elidedText(foot, Qt::ElideRight, inner * 0.72));
+	p.drawText(QRectF(x0, y, inner, mf.height() + 2), Qt::AlignRight | Qt::AlignVCenter,
+		   QString::fromUtf8(in->votes_text ? in->votes_text : ""));
+	p.end();
+	return image_out(img, out);
 }
 
 extern "C" TC_UI_API void tc_raster_free(struct tc_raster_out *out)

@@ -22,7 +22,7 @@
 #include "version.h"
 #include "ui-core.h"
 
-#define GUIDE_STEPS 7
+#define GUIDE_STEPS 9
 
 static volatile bool guide_open = false;
 

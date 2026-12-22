@@ -9,6 +9,7 @@
 #include <string.h>
 #include "ui-core.h"
 #include "hub.h"
+#include "poll.h"
 #include "config.h"
 #include "chat-source.h"
 #include "version.h"
@@ -55,6 +56,52 @@ static bool count_cb(void *data, obs_source_t *src)
 	if (!strcmp(obs_source_get_unversioned_id(src), "totalchatron_chat"))
 		(*(int *)data)++;
 	return true;
+}
+
+struct extra_count {
+	const char *id;
+	int n;
+};
+
+static bool count_extra_cb(void *data, obs_source_t *src)
+{
+	struct extra_count *c = data;
+	const char *id = obs_source_get_unversioned_id(src);
+	if (id && !strcmp(id, c->id))
+		c->n++;
+	return true;
+}
+
+static const char *extra_id(int kind)
+{
+	return kind == 1 ? "totalchatron_poll" : "totalchatron_viewers";
+}
+
+static int extra_source_count(int kind)
+{
+	struct extra_count c = {extra_id(kind), 0};
+	obs_enum_sources(count_extra_cb, &c);
+	return c.n;
+}
+
+static bool add_extra_source(int kind)
+{
+	obs_source_t *scene_src = obs_frontend_get_current_scene();
+	if (!scene_src)
+		return false;
+	obs_scene_t *scene = obs_scene_from_source(scene_src);
+	bool ok = false;
+	if (scene) {
+		obs_source_t *src = obs_source_create(extra_id(kind),
+						      obs_module_text(kind == 1 ? "Encuesta.Fuente" : "Espectadores.Fuente"),
+						      NULL, NULL);
+		if (src) {
+			ok = obs_scene_add(scene, src) != NULL;
+			obs_source_release(src);
+		}
+	}
+	obs_source_release(scene_src);
+	return ok;
 }
 
 static int source_count(void)
@@ -138,6 +185,13 @@ static const struct tc_core_api api = {
 	.data_path = data_path,
 	.voice_at = voice_at,
 	.voice_test = voice_test,
+	.poll_start = tc_poll_start,
+	.poll_stop = tc_poll_stop,
+	.poll_clear = tc_poll_clear,
+	.poll_get = tc_poll_get,
+	.poll_test_vote = tc_hub_test_vote,
+	.extra_source_count = extra_source_count,
+	.add_extra_source = add_extra_source,
 };
 
 const struct tc_core_api *tc_core_api_get(void)
